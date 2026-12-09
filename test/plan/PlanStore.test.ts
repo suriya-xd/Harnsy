@@ -1,0 +1,159 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { PlanStore, PlanLoadError } from "../../src/plan/PlanStore";
+import { MemFs } from "./memFs";
+import type { Item } from "../../src/plan/types";
+
+const ROOT = "/proj";
+const FILE = "/proj/.ideation/plan.json";
+let fs: MemFs;
+let store: PlanStore;
+
+beforeEach(async () => {
+  fs = new MemFs();
+  store = new PlanStore(ROOT, fs);
+  await store.create("Demo");
+});
+
+const acceptAll = (s: PlanStore, section: Parameters<PlanStore["addProposed"]>[0], title = "x", prio?: "mvp") => {
+  const it = s.addProposed(section, title, "detail", prio);
+  s.userDecide(it.id, "accepted");
+  return it;
+};
+
+describe("PlanStore", () => {
+  it("addProposed creates status proposed origin claude", () => {
+    const i = store.addProposed("features", "Login", "d", "mvp");
+    expect(i).toMatchObject({ id: "F1", status: "proposed", origin: "claude", priority: "mvp" });
+  });
+  it("addCaptured creates status captured origin user with quote", () => {
+    const i = store.addCaptured("vision", "Goal", "d", "I want X");
+    expect(i).toMatchObject({ id: "V1", status: "captured", origin: "user", quote: "I want X" });
+  });
+  it("ids use section prefixes and counters", () => {
+    expect(store.addProposed("decisions", "a", "b").id).toBe("X1");
+    expect(store.addProposed("decisions", "a", "b").id).toBe("X2");
+    expect(store.addProposed("stack", "a", "b").id).toBe("S1");
+    expect(store.addProposed("users", "a", "b").id).toBe("U1");
+    expect(store.addProposed("design", "a", "b").id).toBe("D1");
+  });
+  it("claude-side mutations never produce accepted", () => {
+    const c = store.addCaptured("vision", "v", "d", "q");
+    const p = store.addProposed("features", "f", "d");
+    store.setReview(c.id, { verdict: "solid", concerns: [], conflictsWith: [] });
+    store.updateDetail(p.id, { title: "f2", detail: "d2", priority: "later" });
+    store.advanceStage();
+    for (const i of store.get().items) expect(["captured", "proposed"]).toContain(i.status);
+  });
+  it("setReview throws on non-captured item", () => {
+    const p = store.addProposed("features", "f", "d");
+    expect(() => store.setReview(p.id, { verdict: "solid", concerns: [], conflictsWith: [] })).toThrow();
+  });
+  it("updateDetail throws on accepted/rejected item", () => {
+    const a = acceptAll(store, "vision");
+    const r = store.addProposed("vision", "r", "d");
+    store.userDecide(r.id, "rejected");
+    expect(() => store.updateDetail(a.id, { detail: "n" })).toThrow();
+    expect(() => store.updateDetail(r.id, { detail: "n" })).toThrow();
+  });
+  it("unknown id throws", () => {
+    expect(() => store.updateDetail("Z9", {})).toThrow(/Z9/);
+    expect(() => store.userDecide("Z9", "accepted")).toThrow();
+  });
+  it("userDecide only works on captured/proposed", () => {
+    const a = acceptAll(store, "vision");
+    expect(() => store.userDecide(a.id, "parked")).toThrow();
+  });
+  it("userDecide accepted with supersede marks targets superseded", () => {
+    const old = acceptAll(store, "stack", "old");
+    const nu = store.addProposed("stack", "new", "d");
+    store.userDecide(nu.id, "accepted", { supersede: [old.id] });
+    const items = store.get().items;
+    expect(items.find((i) => i.id === old.id)).toMatchObject({ status: "superseded", supersededBy: nu.id });
+    expect(items.find((i) => i.id === nu.id)!.status).toBe("accepted");
+  });
+  it("addUserItemDirect creates accepted user item", () => {
+    expect(store.addUserItemDirect("features", "t", "d")).toMatchObject({ origin: "user", status: "accepted" });
+  });
+  it("advanceStage refuses with missing list", () => {
+    store.get().stage = "features";
+    const f = acceptAll(store, "features", "f");
+    const r = store.advanceStage();
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.missing.join()).toContain(f.id);
+  });
+  it("advanceStage moves to next stage when satisfied", () => {
+    acceptAll(store, "vision");
+    expect(store.advanceStage()).toEqual({ ok: true, stage: "users" });
+    expect(store.get().stage).toBe("users");
+  });
+  it("advanceStage from review returns ok false", () => {
+    store.get().stage = "review";
+    const r = store.advanceStage();
+    expect(r.ok).toBe(false);
+    expect(store.get().stage).toBe("review");
+  });
+  it("signOff requires stage review and records acceptedIds", () => {
+    const a = acceptAll(store, "vision");
+    expect(() => store.signOff()).toThrow();
+    store.get().stage = "review";
+    const p = store.signOff();
+    expect(p.stage).toBe("signed_off");
+    expect(p.signOffs[0].acceptedIds).toEqual([a.id]);
+  });
+  it("signOff refuses while items are still undecided", () => {
+    store.addProposed("vision", "x", "d");
+    store.get().stage = "review";
+    expect(() => store.signOff()).toThrow();
+  });
+  it("reopen sets stage review and plan becomes mutable", () => {
+    store.get().stage = "review";
+    store.signOff();
+    store.reopen();
+    expect(store.get().stage).toBe("review");
+    expect(() => store.addProposed("vision", "x", "d")).not.toThrow();
+  });
+  it("mutations throw while signed_off", () => {
+    const a = acceptAll(store, "vision");
+    store.get().stage = "review";
+    store.signOff();
+    expect(() => store.addProposed("vision", "x", "d")).toThrow(/signed/);
+    expect(() => store.addCaptured("vision", "x", "d", "q")).toThrow();
+    expect(() => store.addUserItemDirect("vision", "x", "d")).toThrow();
+    expect(() => store.userDecide(a.id, "rejected")).toThrow();
+    expect(() => store.advanceStage()).toThrow();
+  });
+  it("load of corrupt json renames to .bak-<ts> and throws PlanLoadError", async () => {
+    await fs.writeFile(FILE, "{not json");
+    const s2 = new PlanStore(ROOT, fs);
+    await expect(s2.load()).rejects.toBeInstanceOf(PlanLoadError);
+    expect(fs.files.has(FILE)).toBe(false);
+    expect(fs.paths().some((p) => p.startsWith(FILE + ".bak-"))).toBe(true);
+  });
+  it("load of missing file throws PlanLoadError", async () => {
+    await expect(new PlanStore("/other", fs).load()).rejects.toBeInstanceOf(PlanLoadError);
+  });
+  it("create refuses if plan.json exists", async () => {
+    await expect(new PlanStore(ROOT, fs).create("Again")).rejects.toThrow(/exists/);
+  });
+  it("persist round-trips through load and leaves no temp files", async () => {
+    store.addCaptured("vision", "v", "d", "q");
+    acceptAll(store, "features", "f", "mvp");
+    await store.flush();
+    expect(fs.paths()).toEqual([FILE]);
+    const s2 = new PlanStore(ROOT, fs);
+    expect(await s2.load()).toEqual(store.get());
+  });
+  it("emits change on mutation and unsubscribes", () => {
+    const seen: Item[][] = [];
+    const off = store.onDidChange((p) => seen.push(p.items));
+    store.addProposed("vision", "x", "d");
+    off();
+    store.addProposed("vision", "y", "d");
+    expect(seen).toHaveLength(1);
+  });
+  it("writes are serialized in order", async () => {
+    for (let i = 0; i < 5; i++) store.addProposed("vision", `t${i}`, "d");
+    await store.flush();
+    expect(JSON.parse(fs.files.get(FILE)!).items).toHaveLength(5);
+  });
+});
