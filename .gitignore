@@ -3,3 +3,5 @@ dist
 media
 *.vsix
 .superpowers/
+out
+.vscode-test

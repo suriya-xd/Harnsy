@@ -7,5 +7,5 @@ export default defineConfig({
       vscode: fileURLToPath(new URL("./test/mocks/vscode.ts", import.meta.url)),
     },
   },
-  test: { include: ["test/**/*.test.ts"] },
+  test: { include: ["test/**/*.test.ts"], exclude: ["test/e2e/**", "node_modules/**"] },
 });

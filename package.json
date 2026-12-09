@@ -39,19 +39,23 @@
     "build": "node esbuild.mjs && vite build --config webview/vite.config.mts",
     "test": "vitest run",
     "package": "vsce package --allow-missing-repository --skip-license",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p webview"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p webview",
+    "test:e2e": "npm run build && node scripts/build-e2e.mjs && node out/e2e/runTest.js"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.337",
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@types/mocha": "^10.0.10",
     "@types/node": "^20.19.43",
     "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
     "@types/vscode": "1.95.0",
+    "@vscode/test-electron": "^2.5.2",
     "@vscode/vsce": "^3.9.2",
     "esbuild": "^0.28.2",
+    "mocha": "^11.8.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^7.0.2",

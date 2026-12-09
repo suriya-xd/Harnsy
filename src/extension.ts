@@ -198,13 +198,15 @@ async function newProject(context: vscode.ExtensionContext): Promise<void> {
   PlanPanel.show(context, store, sessionFactory(context, store, root), handoffRunner(context, store, root));
 }
 
-export function activate(context: vscode.ExtensionContext): void {
+/** Returns a test accessor for the e2e smoke test. */
+export function activate(context: vscode.ExtensionContext): { storeFor: typeof storeFor } {
   context.subscriptions.push(
     vscode.commands.registerCommand("ideation.sdkCheck", () => sdkCheck(context)),
     vscode.commands.registerCommand("ideation.newProject", () => newProject(context)),
     vscode.commands.registerCommand(APPROVE_COMMAND, () => approve()),
     vscode.commands.registerCommand("ideation.openPlan", () => openPlan(context)),
   );
+  return { storeFor };
 }
 
 export function deactivate(): void {

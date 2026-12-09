@@ -1,4 +1,7 @@
 **
+out/**
+.vscode-test/**
+test/**
 !dist/extension.js
 !media/**
 !package.json
