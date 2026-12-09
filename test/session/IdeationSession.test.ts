@@ -315,8 +315,8 @@ describe("IdeationSession auth failures (#2)", () => {
   it("an authentication_failed assistant message plus error result gives one auth error, no raw text", async () => {
     scripts.push([
       { type: "system", subtype: "init", session_id: "S1" },
-      { type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Invalid API key · Please run /login" }] } },
-      { type: "result", subtype: "success", is_error: true, result: "Invalid API key · Please run /login" },
+      { type: "assistant", error: "authentication_failed", message: { content: [{ type: "text", text: "Invalid API key Â· Please run /login" }] } },
+      { type: "result", subtype: "success", is_error: true, result: "Invalid API key Â· Please run /login" },
     ]);
     make().start();
     await vi.waitFor(() => expect(events.some((e) => e.kind === "error")).toBe(true));

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { missingFor } from "../../src/plan/checklists";
 import { STAGES } from "../../src/plan/types";
-import type { Plan, Section } from "../../src/plan/types";
+import type { Plan, Priority, Section } from "../../src/plan/types";
 import { ItemCard } from "./ItemCard";
 import { post } from "./vscodeApi";
 
@@ -97,6 +97,10 @@ function AddForm({ section }: { section: Section }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [detail, setDetail] = useState("");
+  const [priority, setPriority] = useState<Priority | "">("");
+  // Features must arrive complete: the features checklist needs a detail and a priority.
+  const isFeature = section === "features";
+  const valid = !!title.trim() && (!isFeature || (!!detail.trim() && !!priority));
   if (!open) {
     return (
       <button className="link" onClick={() => setOpen(true)}>
@@ -108,21 +112,34 @@ function AddForm({ section }: { section: Section }) {
     setOpen(false);
     setTitle("");
     setDetail("");
+    setPriority("");
   };
   return (
     <form
       className="add-form"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!title.trim()) return;
-        post({ type: "addItem", section, title: title.trim(), detail: detail.trim() });
+        if (!valid) return;
+        post({ type: "addItem", section, title: title.trim(), detail: detail.trim(), ...(priority ? { priority } : {}) });
         close();
       }}
     >
       <input autoFocus placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
-      <textarea placeholder="Detail" rows={2} value={detail} onChange={(e) => setDetail(e.target.value)} />
+      <textarea
+        placeholder={isFeature ? "Acceptance criterion (required)" : "Detail"}
+        rows={2}
+        value={detail}
+        onChange={(e) => setDetail(e.target.value)}
+      />
+      {isFeature && (
+        <select value={priority} onChange={(e) => setPriority(e.target.value as Priority | "")} aria-label="Priority">
+          <option value="">Priority (required)…</option>
+          <option value="mvp">MVP</option>
+          <option value="later">Later</option>
+        </select>
+      )}
       <div className="actions">
-        <button type="submit" disabled={!title.trim()}>
+        <button type="submit" disabled={!valid}>
           Add
         </button>
         <button type="button" className="secondary" onClick={close}>

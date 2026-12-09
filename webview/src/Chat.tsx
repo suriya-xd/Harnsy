@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type Dispatch } from "react";
-import type { ChatEntry, LocalAction, ViewState } from "./state";
+import { confirmableItems, type ChatEntry, type LocalAction, type ViewState } from "./state";
 import type { HostToWebview } from "../../src/protocol";
 import type { Plan } from "../../src/plan/types";
 import { ConfirmButton } from "./ConfirmButton";
@@ -11,12 +11,13 @@ export function Chat({ state, dispatch }: Props) {
   const [draft, setDraft] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const { messages, busy, pendingQuestion, plan } = state;
+  const signedOff = plan?.stage === "signed_off";
 
   useEffect(() => end.current?.scrollIntoView({ block: "end" }), [messages, pendingQuestion]);
 
   const send = (text: string) => {
     const t = text.trim();
-    if (!t || busy) return;
+    if (!t || busy || signedOff) return;
     dispatch({ type: "userSent", text: t });
     post({ type: "send", text: t });
   };
@@ -31,7 +32,7 @@ export function Chat({ state, dispatch }: Props) {
         {pendingQuestion?.choices?.length ? (
           <div className="choices">
             {pendingQuestion.choices.map((c) => (
-              <button key={c} className="secondary" disabled={busy} onClick={() => send(c)}>
+              <button key={c} className="secondary" disabled={busy || signedOff} onClick={() => send(c)}>
                 {c}
               </button>
             ))}
@@ -40,6 +41,7 @@ export function Chat({ state, dispatch }: Props) {
         {busy && <p className="muted thinking">Claude is thinking…</p>}
         <div ref={end} />
       </div>
+      {signedOff && <p className="muted signed-off-note">Plan is signed off — Reopen ideation to change it.</p>}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -50,12 +52,19 @@ export function Chat({ state, dispatch }: Props) {
       >
         <textarea
           value={draft}
-          placeholder={busy ? "Waiting for Claude…" : "Describe your idea or answer (Enter to send, Shift+Enter for a new line)"}
-          disabled={busy}
+          placeholder={
+            signedOff
+              ? "Plan is signed off"
+              : busy
+                ? "Waiting for Claude…"
+                : "Describe your idea or answer (Enter to send, Shift+Enter for a new line)"
+          }
+          disabled={busy || signedOff}
           rows={3}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            // Enter while an IME is composing confirms the composition; it must not send.
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               e.currentTarget.form?.requestSubmit();
             }
@@ -66,7 +75,7 @@ export function Chat({ state, dispatch }: Props) {
             Stop
           </button>
         ) : (
-          <button type="submit" disabled={!draft.trim()}>
+          <button type="submit" disabled={!draft.trim() || signedOff}>
             Send
           </button>
         )}
@@ -79,9 +88,7 @@ function Entry({ entry, plan }: { entry: ChatEntry; plan?: Plan }) {
   if (entry.role === "user") return <div className="msg user">{entry.text}</div>;
   if (entry.role === "error") return <div className="msg error">{entry.text}</div>;
   // Inline Confirm reads the latest plan, so it disappears once the item is decided.
-  const confirmable = (entry.confirmIds ?? [])
-    .map((id) => plan?.items.find((i) => i.id === id))
-    .filter((i) => i?.status === "captured");
+  const { ready, needPriority } = plan ? confirmableItems(entry.confirmIds ?? [], plan) : { ready: [], needPriority: [] };
   return (
     <div className="msg assistant">
       {entry.tools.length > 0 && (
@@ -95,14 +102,21 @@ function Entry({ entry, plan }: { entry: ChatEntry; plan?: Plan }) {
       )}
       {entry.text && <div className="text">{entry.text}</div>}
       {plan &&
-        confirmable.map((item) => (
-          <div key={item!.id} className="inline-confirm">
+        ready.map((item) => (
+          <div key={item.id} className="inline-confirm">
             <span>
-              <b>{item!.id}</b> {item!.title}
+              <b>{item.id}</b> {item.title}
             </span>
-            <ConfirmButton item={item!} plan={plan} label="Confirm" disabled={plan.stage === "signed_off"} />
+            <ConfirmButton item={item} plan={plan} label="Confirm" disabled={plan.stage === "signed_off"} />
           </div>
         ))}
+      {needPriority.map((item) => (
+        <div key={item.id} className="inline-confirm muted">
+          <span>
+            <b>{item.id}</b> {item.title}: choose MVP or Later on its card, then accept it there.
+          </span>
+        </div>
+      ))}
     </div>
   );
 }

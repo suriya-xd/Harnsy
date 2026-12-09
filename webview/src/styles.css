@@ -30,7 +30,7 @@ button.link {
   padding: 2px 0;
 }
 button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
-input, textarea {
+input, textarea, select {
   font: inherit;
   width: 100%;
   color: var(--vscode-input-foreground);
@@ -40,7 +40,7 @@ input, textarea {
   padding: 4px 6px;
   resize: vertical;
 }
-input:focus, textarea:focus, button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+input:focus, textarea:focus, select:focus, button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .muted { color: var(--vscode-descriptionForeground); }
 
 .layout { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.2fr); height: 100%; }
@@ -107,3 +107,6 @@ input:focus, textarea:focus, button:focus-visible { outline: 1px solid var(--vsc
 details summary { cursor: pointer; margin: 4px 0; }
 .fonts { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0; }
 .font-sample { font-size: 1.25em; }
+
+.priority-toggle { align-items: center; }
+.signed-off-note { margin: 0 8px 4px; }

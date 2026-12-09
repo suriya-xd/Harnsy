@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { reduce, initialState, acceptedConflicts, type ViewState } from "../../webview/src/state";
+import { reduce, initialState, acceptedConflicts, confirmableItems, type ViewState } from "../../webview/src/state";
 import { hexCodes, typographyFonts } from "../../webview/src/design";
 import type { Item, Plan } from "../../src/plan/types";
 
@@ -92,6 +92,65 @@ describe("reduce", () => {
       ev({ kind: "turn_end" }),
     );
     expect(s.messages.at(-1)).toMatchObject({ role: "assistant", text: "", confirmIds: ["V1"], done: true });
+  });
+});
+
+describe("critique-then-confirm after a revision (#5)", () => {
+  const solid = { verdict: "solid" as const, concerns: [], conflictsWith: [] };
+  const concerns = { verdict: "concerns" as const, concerns: ["vague"], conflictsWith: [] };
+
+  it("an existing captured item revised from concerns to solid gets an inline Confirm", () => {
+    const s = run(
+      initialState,
+      { type: "plan", plan: plan([item({ id: "F1", review: concerns })]) },
+      { type: "userSent", text: "make it sharper" },
+      { type: "plan", plan: plan([item({ id: "F1", detail: "sharper", review: solid })]) },
+      ev({ kind: "turn_end" }),
+    );
+    expect(s.messages.at(-1)).toMatchObject({ role: "assistant", confirmIds: ["F1"] });
+  });
+
+  it("an item already captured-and-solid at turn start is not offered again", () => {
+    const s = run(
+      initialState,
+      { type: "plan", plan: plan([item({ id: "F1", review: solid })]) },
+      { type: "userSent", text: "unrelated" },
+      ev({ kind: "assistant_text", text: "ok" }),
+      ev({ kind: "turn_end" }),
+    );
+    expect(s.messages.at(-1)).not.toHaveProperty("confirmIds");
+  });
+
+  it("a revision that arrives across two turns compares against the latest turn start", () => {
+    let s = run(
+      initialState,
+      { type: "plan", plan: plan([]) },
+      { type: "userSent", text: "idea" },
+      { type: "plan", plan: plan([item({ id: "F1", review: concerns })]) },
+      ev({ kind: "turn_end" }),
+    );
+    expect(s.messages.at(-1)).not.toHaveProperty("confirmIds");
+    s = run(
+      s,
+      { type: "userSent", text: "revised" },
+      { type: "plan", plan: plan([item({ id: "F1", review: solid })]) },
+      ev({ kind: "turn_end" }),
+    );
+    expect(s.messages.at(-1)).toMatchObject({ confirmIds: ["F1"] });
+  });
+});
+
+describe("confirmableItems (#1)", () => {
+  it("lists captured items only, and hides features with no priority", () => {
+    const p = plan([
+      item({ id: "F1", priority: "mvp" }),
+      item({ id: "F2" }),
+      item({ id: "V1", section: "vision" }),
+      item({ id: "F3", status: "accepted", priority: "mvp" }),
+    ]);
+    const r = confirmableItems(["F1", "F2", "V1", "F3", "F9"], p);
+    expect(r.ready.map((i) => i.id)).toEqual(["F1", "V1"]);
+    expect(r.needPriority.map((i) => i.id)).toEqual(["F2"]);
   });
 });
 

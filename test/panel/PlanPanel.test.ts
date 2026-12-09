@@ -12,15 +12,23 @@ import { activate, folderHasCode } from "../../src/extension";
 function fakeContext() {
   const state = new Map<string, unknown>();
   return {
+    deletedSecrets: [] as string[],
     extensionUri: Uri.file("/ext"),
     subscriptions: [] as { dispose(): void }[],
     workspaceState: {
       get: (k: string) => state.get(k),
       update: async (k: string, v: unknown) => void state.set(k, v),
     },
-    secrets: { get: async () => undefined, store: async () => {}, delete: async () => {} },
+    secrets: {
+      get: async () => undefined,
+      store: async () => {},
+      delete: async function (this: unknown, k: string) {
+        lastContext?.deletedSecrets.push(k);
+      },
+    },
   } as any;
 }
+let lastContext: { deletedSecrets: string[] } | undefined;
 
 function fakeSession() {
   return { start: vi.fn(), send: vi.fn(), interrupt: vi.fn(async () => {}), dispose: vi.fn() } satisfies SessionLike;
@@ -32,7 +40,8 @@ let emit: (e: SessionEvent) => void;
 let factory: ReturnType<typeof vi.fn>;
 
 async function open() {
-  PlanPanel.show(fakeContext(), store, factory as any);
+  lastContext = fakeContext();
+  PlanPanel.show(lastContext as any, store, factory as any);
   const panel = __test.panels.at(-1)!;
   await panel.receive({ type: "ready" });
   panel.posted.length = 0;
@@ -218,6 +227,111 @@ describe("PlanPanel", () => {
     PlanPanel.show(fakeContext(), store, factory as any);
     expect(__test.panels).toHaveLength(1);
     expect(__test.panels[0].revealed).toBe(1);
+  });
+});
+
+describe("PlanPanel user decisions (#1, #6)", () => {
+  it("setPriority calls the user-side store method; a bad priority is refused", async () => {
+    const f = store.addCaptured("features", "F", "d", "q");
+    const spy = vi.spyOn(store, "userSetPriority");
+    const err = vi.spyOn(window, "showErrorMessage");
+    const panel = await open();
+    await panel.receive({ type: "setPriority", id: f.id, priority: "mvp" });
+    expect(spy).toHaveBeenCalledWith(f.id, "mvp");
+    expect(store.get().items[0].priority).toBe("mvp");
+    await panel.receive({ type: "setPriority", id: f.id, priority: "urgent" });
+    expect(err).toHaveBeenCalledWith(expect.stringMatching(/priority/));
+    expect(store.get().items[0].priority).toBe("mvp");
+  });
+
+  it("addItem for features requires a detail and a priority, and stores the priority", async () => {
+    const err = vi.spyOn(window, "showErrorMessage");
+    const panel = await open();
+    await panel.receive({ type: "addItem", section: "features", title: "Login", detail: "" , priority: "mvp" });
+    await panel.receive({ type: "addItem", section: "features", title: "Login", detail: "works" });
+    expect(store.get().items).toEqual([]);
+    expect(err).toHaveBeenCalledTimes(2);
+    await panel.receive({ type: "addItem", section: "features", title: "Login", detail: "works", priority: "mvp" });
+    expect(store.get().items[0]).toMatchObject({ id: "F1", status: "accepted", priority: "mvp" });
+  });
+
+  it("restore calls userRestore", async () => {
+    const p = store.addProposed("vision", "v", "d");
+    store.userDecide(p.id, "rejected");
+    const panel = await open();
+    await panel.receive({ type: "restore", id: p.id });
+    expect(store.get().items[0].status).toBe("proposed");
+  });
+});
+
+describe("PlanPanel tells Claude about user decisions (#4)", () => {
+  it("prefixes the next message with the changes since Claude's last turn, once", async () => {
+    const f = store.addProposed("features", "F", "d");
+    const panel = await open();
+    await panel.receive({ type: "decide", id: f.id, status: "accepted" });
+    await panel.receive({ type: "send", text: "hello" });
+    expect(session.send).toHaveBeenLastCalledWith("[Plan changes since your last turn: F1 accepted]\n\nhello");
+    emit({ kind: "turn_end" });
+    await panel.receive({ type: "send", text: "again" });
+    expect(session.send).toHaveBeenLastCalledWith("again");
+  });
+
+  it("Claude's own additions are not reported; a click during its turn is", async () => {
+    const panel = await open();
+    await panel.receive({ type: "send", text: "idea" });
+    const c = store.addCaptured("vision", "V", "d", "q"); // Claude's tool call
+    await panel.receive({ type: "decide", id: c.id, status: "parked" }); // user clicks mid-turn
+    emit({ kind: "turn_end" });
+    await panel.receive({ type: "send", text: "next" });
+    expect(session.send).toHaveBeenLastCalledWith("[Plan changes since your last turn: V1 parked]\n\nnext");
+  });
+});
+
+describe("PlanPanel auth failure (#2)", () => {
+  it("clears the key, drops the session and tells the user; the next send builds a new session", async () => {
+    const panel = await open();
+    await panel.receive({ type: "send", text: "hi" });
+    panel.posted.length = 0;
+    emit({ kind: "error", message: "Invalid API key", code: "auth" });
+    await vi.waitFor(() => expect(lastContext!.deletedSecrets).toEqual(["ideation.anthropicApiKey"]));
+    expect(session.dispose).toHaveBeenCalled();
+    expect(panel.posted).toContainEqual({
+      type: "event",
+      event: { kind: "error", message: expect.stringMatching(/Ideation: Set API Key/), code: "auth" },
+    });
+    expect(panel.posted).toContainEqual({ type: "busy", busy: false });
+    await panel.receive({ type: "send", text: "retry" });
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("PlanPanel signed-off and interrupt (minors)", () => {
+  const signOff = () => {
+    store.get().stage = "review";
+    store.signOff();
+  };
+
+  it("ready does not start a paid turn when the plan is signed off; send is refused", async () => {
+    signOff();
+    PlanPanel.show(fakeContext(), store, factory as any);
+    const panel = __test.panels.at(-1)!;
+    await panel.receive({ type: "ready" });
+    expect(session.start).not.toHaveBeenCalled();
+    await panel.receive({ type: "send", text: "hi" });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(panel.posted).toContainEqual({ type: "event", event: { kind: "error", message: expect.stringMatching(/Reopen ideation/) } });
+  });
+
+  it("interrupt closes the turn (turn_end) and clears busy", async () => {
+    const panel = await open();
+    await panel.receive({ type: "send", text: "hi" });
+    panel.posted.length = 0;
+    await panel.receive({ type: "interrupt" });
+    expect(session.interrupt).toHaveBeenCalled();
+    expect(panel.posted).toEqual([
+      { type: "event", event: { kind: "turn_end" } },
+      { type: "busy", busy: false },
+    ]);
   });
 });
 
