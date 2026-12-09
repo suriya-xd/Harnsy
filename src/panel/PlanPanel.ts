@@ -12,6 +12,9 @@ export interface SessionLike {
 }
 
 /** Builds a session; resolves undefined when it cannot (e.g. the API key prompt was cancelled). */
+/** Runs sign-off and the handoff to Claude Code; supplied by the extension. */
+export type HandoffRunner = () => Promise<void>;
+
 export type SessionFactory = (onEvent: (e: SessionEvent) => void) => Promise<SessionLike | undefined>;
 
 const SECTIONS: Section[] = ["vision", "users", "features", "stack", "design", "decisions"];
@@ -23,7 +26,12 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export class PlanPanel {
   static current: PlanPanel | undefined;
 
-  static show(context: vscode.ExtensionContext, store: PlanStore, sessionFactory: SessionFactory): PlanPanel {
+  static show(
+    context: vscode.ExtensionContext,
+    store: PlanStore,
+    sessionFactory: SessionFactory,
+    handoff?: HandoffRunner,
+  ): PlanPanel {
     const cur = PlanPanel.current;
     if (cur && cur.store === store) {
       cur.panel.reveal(vscode.ViewColumn.Beside);
@@ -37,7 +45,7 @@ export class PlanPanel {
       vscode.ViewColumn.Beside,
       { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] },
     );
-    PlanPanel.current = new PlanPanel(panel, media, store, sessionFactory);
+    PlanPanel.current = new PlanPanel(panel, media, store, sessionFactory, handoff);
     return PlanPanel.current;
   }
 
@@ -57,6 +65,7 @@ export class PlanPanel {
     media: vscode.Uri,
     readonly store: PlanStore,
     private readonly sessionFactory: SessionFactory,
+    private readonly handoff?: HandoffRunner,
   ) {
     panel.webview.html = html(panel.webview, media);
     const unsubscribe = store.onDidChange((plan) => this.post({ type: "plan", plan }));
@@ -116,8 +125,8 @@ export class PlanPanel {
           this.store.addUserItemDirect(m.section, String(m.title).trim(), String(m.detail ?? "").trim());
           return;
         case "signOff":
-          void vscode.window.showInformationMessage("Sign-off arrives in the next build step");
-          return;
+          if (!this.handoff) throw new Error("Sign-off is not available");
+          return this.handoff();
         case "reopen":
           return this.store.reopen();
       }

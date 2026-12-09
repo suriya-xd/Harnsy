@@ -1,0 +1,56 @@
+import * as path from "node:path";
+import { nodeFsLike, type FsLike, type PlanStore } from "../plan/PlanStore";
+import type { Plan } from "../plan/types";
+import { writeDocs } from "../plan/writeDocs";
+import { withChangeNotes } from "./changes";
+import { renderClaudeMd } from "./claudeMd";
+
+export interface HandoffUi {
+  confirmSignOff(): Promise<boolean>;
+  reviewBuildMd(path: string): Promise<"approve" | "regenerate" | "edit" | undefined>;
+  /** Status-bar "Approve BUILD.md" item: true when clicked, false if cancelled. */
+  waitForApproval(): Promise<boolean>;
+  launchClaude(root: string): void;
+  info(msg: string): void;
+  error(msg: string): void;
+}
+
+export interface HandoffDeps {
+  root: string;
+  store: PlanStore;
+  fs?: FsLike;
+  generateBuildMd: (plan: Plan) => Promise<string>;
+  ui: HandoffUi;
+}
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Freezes the plan, writes CLAUDE.md and BUILD.md, gets BUILD.md approved, then launches Claude Code. */
+export async function runHandoff(deps: HandoffDeps): Promise<void> {
+  const { root, store, ui } = deps;
+  const fs = deps.fs ?? nodeFsLike;
+  if (!(await ui.confirmSignOff())) return;
+
+  const plan = store.signOff();
+  await store.flush();
+  await writeDocs(root, plan, fs);
+  await fs.writeFile(path.join(root, "CLAUDE.md"), withChangeNotes(renderClaudeMd(plan), plan));
+
+  const buildPath = path.join(root, "BUILD.md");
+  try {
+    for (;;) {
+      await fs.writeFile(buildPath, withChangeNotes(await deps.generateBuildMd(plan), plan));
+      let choice = await ui.reviewBuildMd(buildPath);
+      if (choice === "regenerate") continue;
+      if (choice !== "approve") choice = (await ui.waitForApproval()) ? "approve" : undefined;
+      if (choice === "approve") {
+        ui.launchClaude(root);
+      } else {
+        ui.info("Plan stays signed off and BUILD.md is on disk. Reopen the plan or sign off again when you are ready.");
+      }
+      return;
+    }
+  } catch (e) {
+    ui.error(`Could not prepare BUILD.md: ${errText(e)}`);
+  }
+}

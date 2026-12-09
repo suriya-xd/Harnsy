@@ -159,13 +159,14 @@ describe("PlanPanel", () => {
     expect(session.start).not.toHaveBeenCalled();
   });
 
-  it("reopen calls store.reopen; signOff only shows an info message", async () => {
-    const info = vi.spyOn(window, "showInformationMessage");
+  it("signOff runs the handoff runner; reopen calls store.reopen", async () => {
+    const handoff = vi.fn(async () => {});
     const reopen = vi.spyOn(store, "reopen").mockImplementation(() => {});
-    const panel = await open();
+    PlanPanel.show(fakeContext(), store, factory as any, handoff);
+    const panel = __test.panels.at(-1)!;
+    await panel.receive({ type: "ready" });
     await panel.receive({ type: "signOff" });
-    expect(info).toHaveBeenCalledWith("Sign-off arrives in the next build step");
-    expect(store.get().stage).toBe("vision");
+    expect(handoff).toHaveBeenCalledTimes(1);
     await panel.receive({ type: "reopen" });
     expect(reopen).toHaveBeenCalled();
   });

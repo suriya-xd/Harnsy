@@ -2,7 +2,10 @@ import * as nodeFs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { getApiKey } from "./auth";
-import { PlanPanel, type SessionFactory } from "./panel/PlanPanel";
+import { PlanPanel, type HandoffRunner, type SessionFactory } from "./panel/PlanPanel";
+import { generateBuildMd, type BuildSdk } from "./handoff/buildMd";
+import { runHandoff } from "./handoff/Handoff";
+import { vscodeUi } from "./handoff/vscodeUi";
 import { PlanLoadError, PlanStore } from "./plan/PlanStore";
 import { writeDocs } from "./plan/writeDocs";
 import type { Plan } from "./plan/types";
@@ -137,6 +140,21 @@ function sessionFactory(context: vscode.ExtensionContext, store: PlanStore, root
   };
 }
 
+function handoffRunner(context: vscode.ExtensionContext, store: PlanStore, root: string): HandoffRunner {
+  return () =>
+    runHandoff({
+      root,
+      store,
+      ui: vscodeUi(),
+      generateBuildMd: async (plan) => {
+        const apiKey = await getApiKey(context.secrets, promptForKey);
+        if (!apiKey) throw new Error("an Anthropic API key is required");
+        const sdk = (await import("@anthropic-ai/claude-agent-sdk")) as unknown as BuildSdk;
+        return generateBuildMd(plan, sdk, apiKey);
+      },
+    });
+}
+
 async function openPlan(context: vscode.ExtensionContext): Promise<void> {
   const root = workspaceRoot();
   if (!root) return;
@@ -150,7 +168,7 @@ async function openPlan(context: vscode.ExtensionContext): Promise<void> {
       return;
     }
   }
-  PlanPanel.show(context, store, sessionFactory(context, store, root));
+  PlanPanel.show(context, store, sessionFactory(context, store, root), handoffRunner(context, store, root));
 }
 
 async function newProject(context: vscode.ExtensionContext): Promise<void> {
@@ -176,7 +194,7 @@ async function newProject(context: vscode.ExtensionContext): Promise<void> {
   }
   // A new project must not resume an older project's conversation.
   await context.workspaceState.update(SESSION_KEY, undefined);
-  PlanPanel.show(context, store, sessionFactory(context, store, root));
+  PlanPanel.show(context, store, sessionFactory(context, store, root), handoffRunner(context, store, root));
 }
 
 export function activate(context: vscode.ExtensionContext): void {
