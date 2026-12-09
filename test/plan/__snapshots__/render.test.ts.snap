@@ -1,0 +1,79 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`renderDocs > matches the fixture snapshot 1`] = `
+{
+  "DECISIONS.md": "<!-- generated from .ideation/plan.json — edit via the Ideation panel -->
+
+# Decisions
+
+## X1 Use Markdown
+
+Plain files.
+
+(origin: you)
+",
+  "DESIGN.md": "<!-- generated from .ideation/plan.json — edit via the Ideation panel -->
+
+# Design
+
+## D1 Calm UI
+
+(origin: you)
+",
+  "FEATURES.md": "<!-- generated from .ideation/plan.json — edit via the Ideation panel -->
+
+# Features
+
+## F1 Interview
+
+Claude asks questions.
+
+Priority: mvp
+
+(origin: you)
+
+## F2 Export
+
+Priority: later
+
+(origin: Claude)
+
+## Out of scope
+
+- F10 Rejected idea — rejected
+- F11 Old approach — superseded by F1
+",
+  "PROJECT.md": "<!-- generated from .ideation/plan.json — edit via the Ideation panel -->
+
+# Project
+
+## Vision
+
+### V1 Ship a plan tool
+
+Turn talk into a plan.
+
+(origin: you)
+
+## Users
+
+### U1 Solo builder
+
+(origin: Claude)
+
+## Later
+
+- V2 Parked vision
+",
+  "TECH_STACK.md": "<!-- generated from .ideation/plan.json — edit via the Ideation panel -->
+
+# Tech Stack
+
+## S1 TypeScript
+
+Strict mode.
+
+(origin: you)
+",
+}
+`;
