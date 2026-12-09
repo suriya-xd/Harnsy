@@ -50,13 +50,19 @@ export class IdeationSession {
   }
 
   start(): void {
+    if (this.disposed) return;
     this.ensureActive();
   }
 
   send(text: string): void {
     if (this.disposed) return;
-    const a = this.ensureActive();
-    a.chain = a.chain.then(() => a.queue.push(text));
+    if (this.active) {
+      const a = this.active;
+      a.chain = a.chain.then(() => a.queue.push(text));
+    } else {
+      // New query: merge snapshot and text into one user message so the model runs a single turn.
+      this.ensureActive(text);
+    }
   }
 
   async interrupt(): Promise<void> {
@@ -79,7 +85,7 @@ export class IdeationSession {
     }
   }
 
-  private ensureActive(): Active {
+  private ensureActive(firstText?: string): Active {
     if (this.active) return this.active;
     const { sdk, store, apiKey, cwd, onEvent } = this.deps;
     const queue = new InputQueue();
@@ -103,9 +109,11 @@ export class IdeationSession {
     };
     const query = sdk.query({ prompt: queue, options });
     const active: Active = { query, queue, chain: Promise.resolve() };
-    active.chain = this.snapshotMessage().then(
+    active.chain = this.snapshotMessage(firstText).then(
       (t) => queue.push(t),
-      (e) => this.fail(active, errText(e)),
+      (e) => {
+        if (this.active === active) this.fail(active, errText(e));
+      },
     );
     this.active = active;
     void this.pump(active);
@@ -113,11 +121,16 @@ export class IdeationSession {
   }
 
   /** Snapshot text built by the get_plan tool handler, so the JSON logic lives in one place. */
-  private async snapshotMessage(): Promise<string> {
+  private async snapshotMessage(firstText?: string): Promise<string> {
     const { store } = this.deps;
     const r = await planToolHandlers(store, { askQuestion: () => {} }).get_plan({});
-    const hint = store.get().items.length === 0 ? "\n\nBegin the interview." : "";
-    return `Current plan snapshot:\n${r.content[0].text}${hint}`;
+    const tail =
+      firstText !== undefined
+        ? `\n\n${firstText}`
+        : store.get().items.length === 0
+          ? "\n\nBegin the interview."
+          : "";
+    return `Current plan snapshot:\n${r.content[0].text}${tail}`;
   }
 
   /** Pump SDK messages into events until the stream ends or throws; a failed query is dropped. */

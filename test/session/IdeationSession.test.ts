@@ -146,12 +146,11 @@ describe("IdeationSession", () => {
 
   it("first message contains plan snapshot (+ begin hint when empty), then user text", async () => {
     const s = make();
-    s.send("hi");
-    const [first, second] = await take(calls[0], 2);
+    s.start();
+    const [first] = await take(calls[0], 1);
     expect(first).toContain("Current plan snapshot:\n");
     expect(first).toContain('"stage"');
     expect(first).toContain("Begin the interview.");
-    expect(second).toBe("hi");
     s.dispose();
   });
 
@@ -187,10 +186,14 @@ describe("IdeationSession", () => {
     s.send("second");
     expect(calls).toHaveLength(2);
     expect(calls[1].options.resume).toBe("S1");
-    const [a, b] = await take(calls[1], 2);
+    const it = calls[1].prompt[Symbol.asyncIterator]();
+    const a = (await it.next()).value.message.content as string;
     expect(a).toContain("Current plan snapshot:");
     expect(a).toContain('"V"');
-    expect(b).toBe("second");
+    expect(a.endsWith("\n\nsecond")).toBe(true);
+    // exactly one user message was pushed
+    s.dispose();
+    expect((await it.next()).done).toBe(true);
     expect(events.filter((e) => e.kind === "error")).toHaveLength(1);
     s.dispose();
   });
@@ -227,6 +230,50 @@ describe("IdeationSession", () => {
     await vi.waitFor(() => expect(events.some((e) => e.kind === "assistant_text")).toBe(true));
     expect(events.filter((e) => e.kind === "assistant_text")).toHaveLength(1);
     s.dispose();
+  });
+});
+
+describe("IdeationSession lifecycle guards", () => {
+  it("send on a new query pushes exactly one message with snapshot and text", async () => {
+    const s = make();
+    s.send("hello there");
+    const it = calls[0].prompt[Symbol.asyncIterator]();
+    const m = (await it.next()).value.message.content as string;
+    expect(m).toContain("Current plan snapshot:");
+    expect(m).toContain("hello there");
+    s.dispose();
+    expect((await it.next()).done).toBe(true);
+  });
+
+  it("start() after dispose is a no-op", () => {
+    const s = make();
+    s.dispose();
+    s.start();
+    expect(calls).toHaveLength(0);
+  });
+
+  const failSecondGet = () => {
+    const orig = store.get.bind(store);
+    let n = 0;
+    vi.spyOn(store, "get").mockImplementation(() => {
+      if (++n === 2) throw new Error("snap fail");
+      return orig();
+    });
+  };
+
+  it("snapshot failure on a live query emits an error", async () => {
+    failSecondGet();
+    make().start();
+    await vi.waitFor(() => expect(events).toEqual([{ kind: "error", message: "snap fail" }]));
+  });
+
+  it("snapshot failure after dispose emits nothing", async () => {
+    failSecondGet();
+    const s = make();
+    s.start();
+    s.dispose();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(events).toEqual([]);
   });
 });
 
