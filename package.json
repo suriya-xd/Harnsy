@@ -26,6 +26,10 @@
         "title": "Ideation: New Project"
       },
       {
+        "command": "ideation.approveBuildMd",
+        "title": "Ideation: Approve BUILD.md"
+      },
+      {
         "command": "ideation.openPlan",
         "title": "Ideation: Open Plan"
       }

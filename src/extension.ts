@@ -5,7 +5,8 @@ import { getApiKey } from "./auth";
 import { PlanPanel, type HandoffRunner, type SessionFactory } from "./panel/PlanPanel";
 import { generateBuildMd, type BuildSdk } from "./handoff/buildMd";
 import { runHandoff } from "./handoff/Handoff";
-import { vscodeUi } from "./handoff/vscodeUi";
+import { approve } from "./handoff/approval";
+import { APPROVE_COMMAND, vscodeUi } from "./handoff/vscodeUi";
 import { PlanLoadError, PlanStore } from "./plan/PlanStore";
 import { writeDocs } from "./plan/writeDocs";
 import type { Plan } from "./plan/types";
@@ -201,6 +202,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand("ideation.sdkCheck", () => sdkCheck(context)),
     vscode.commands.registerCommand("ideation.newProject", () => newProject(context)),
+    vscode.commands.registerCommand(APPROVE_COMMAND, () => approve()),
     vscode.commands.registerCommand("ideation.openPlan", () => openPlan(context)),
   );
 }

@@ -142,8 +142,9 @@ export class PlanStore {
   userDecide(id: string, status: "accepted" | "rejected" | "parked", opts: { supersede?: string[] } = {}): void {
     this.mutable();
     const item = this.find(id);
-    if (item.status !== "captured" && item.status !== "proposed") {
-      throw new Error(`${id} is ${item.status}; only captured or proposed items can be decided`);
+    const demote = item.status === "accepted" && status !== "accepted";
+    if (item.status !== "captured" && item.status !== "proposed" && !demote) {
+      throw new Error(`${id} is ${item.status}; only captured or proposed items can be decided (accepted items can be rejected or parked)`);
     }
     const targets = (opts.supersede ?? []).map((t) => this.find(t));
     if (targets.length) {

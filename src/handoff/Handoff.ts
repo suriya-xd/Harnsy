@@ -31,10 +31,16 @@ export async function runHandoff(deps: HandoffDeps): Promise<void> {
   const fs = deps.fs ?? nodeFsLike;
   if (!(await ui.confirmSignOff())) return;
 
-  const plan = store.signOff();
-  await store.flush();
-  await writeDocs(root, plan, fs);
-  await fs.writeFile(path.join(root, "CLAUDE.md"), withChangeNotes(renderClaudeMd(plan), plan));
+  let plan: Plan;
+  try {
+    plan = store.signOff();
+    await store.flush();
+    await writeDocs(root, plan, fs);
+    await fs.writeFile(path.join(root, "CLAUDE.md"), withChangeNotes(renderClaudeMd(plan), plan));
+  } catch (e) {
+    ui.error(`Sign-off failed: ${errText(e)}`);
+    return;
+  }
 
   const buildPath = path.join(root, "BUILD.md");
   try {

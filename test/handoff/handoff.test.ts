@@ -5,6 +5,7 @@ import { MemFs } from "../plan/memFs";
 import { renderClaudeMd } from "../../src/handoff/claudeMd";
 import { diffPlans, renderChangeNote } from "../../src/handoff/changes";
 import { generateBuildMd } from "../../src/handoff/buildMd";
+import { beginApproval, approve, cancelApproval } from "../../src/handoff/approval";
 import { runHandoff, type HandoffUi } from "../../src/handoff/Handoff";
 
 const ROOT = "/proj";
@@ -185,5 +186,48 @@ describe("runHandoff", () => {
       expect(text).toContain("## Plan changes (");
       expect(text).toContain("F2 Search");
     }
+  });
+
+  it("signOff failure goes through ui.error, plan unchanged, nothing launched", async () => {
+    store.addCaptured("vision", "Loose", "d", "q");
+    const ui = fakeUi();
+    const g = gen();
+    await run(ui, g);
+    expect(ui.error).toHaveBeenCalledWith(expect.stringContaining("Sign-off failed"));
+    expect(store.get().stage).toBe("review");
+    expect(store.get().signOffs).toHaveLength(0);
+    expect(g).not.toHaveBeenCalled();
+    expect(ui.launchClaude).not.toHaveBeenCalled();
+  });
+
+  it("a rejected previously-accepted item appears under Removed after re-sign-off", async () => {
+    await run(fakeUi());
+    store.reopen();
+    store.userDecide("F1", "rejected");
+    accept("features", "Other", "mvp");
+    toReview();
+    await run(fakeUi());
+    const md = fs.files.get("/proj/CLAUDE.md")!;
+    expect(md).toMatch(/### Removed\n\n- F1 Login/);
+  });
+});
+
+describe("approval", () => {
+  it("approve resolves true, cancel resolves false, both are no-ops when idle", async () => {
+    approve();
+    cancelApproval();
+    const a = beginApproval();
+    approve();
+    expect(await a).toBe(true);
+    const b = beginApproval();
+    cancelApproval();
+    expect(await b).toBe(false);
+  });
+  it("a newer wait cancels the older one", async () => {
+    const a = beginApproval();
+    const b = beginApproval();
+    expect(await a).toBe(false);
+    approve();
+    expect(await b).toBe(true);
   });
 });

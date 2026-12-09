@@ -5,6 +5,7 @@ import { post } from "./vscodeApi";
 
 export function ItemCard({ item, plan, locked }: { item: Item; plan: Plan; locked: boolean }) {
   const open = item.status === "captured" || item.status === "proposed";
+  const accepted = item.status === "accepted";
   const fonts = item.section === "design" ? typographyFonts(item.title, item.detail) : undefined;
   const swatches = item.section === "design" ? hexCodes(item.detail) : [];
   const concerns = item.review?.verdict === "concerns" ? item.review.concerns : [];
@@ -48,9 +49,9 @@ export function ItemCard({ item, plan, locked }: { item: Item; plan: Plan; locke
         </ul>
       )}
       {item.supersededBy && <p className="muted">Superseded by {item.supersededBy}</p>}
-      {open && !locked && (
+      {(open || accepted) && !locked && (
         <footer className="actions">
-          <ConfirmButton item={item} plan={plan} label="✓ Accept" />
+          {open && <ConfirmButton item={item} plan={plan} label="✓ Accept" />}
           <button className="secondary" onClick={() => post({ type: "decide", id: item.id, status: "rejected" })}>
             ✗ Reject
           </button>

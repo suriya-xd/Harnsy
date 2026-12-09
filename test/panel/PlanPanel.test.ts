@@ -171,6 +171,37 @@ describe("PlanPanel", () => {
     expect(reopen).toHaveBeenCalled();
   });
 
+  it("a rejecting handoff surfaces through showErrorMessage", async () => {
+    const err = vi.spyOn(window, "showErrorMessage");
+    PlanPanel.show(fakeContext(), store, factory as any, async () => {
+      throw new Error("handoff boom");
+    });
+    const panel = __test.panels.at(-1)!;
+    await panel.receive({ type: "ready" });
+    await panel.receive({ type: "signOff" });
+    expect(err).toHaveBeenCalledWith("handoff boom");
+  });
+
+  it("ignores a second signOff while one is in flight", async () => {
+    const info = vi.spyOn(window, "showInformationMessage");
+    let release!: () => void;
+    const handoff = vi
+      .fn<() => Promise<void>>()
+      .mockImplementationOnce(() => new Promise<void>((r) => (release = r)))
+      .mockResolvedValue(undefined);
+    PlanPanel.show(fakeContext(), store, factory as any, handoff);
+    const panel = __test.panels.at(-1)!;
+    await panel.receive({ type: "ready" });
+    const first = panel.receive({ type: "signOff" });
+    await panel.receive({ type: "signOff" });
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(info).toHaveBeenCalledWith("Sign-off already in progress");
+    release();
+    await first;
+    await panel.receive({ type: "signOff" });
+    expect(handoff).toHaveBeenCalledTimes(2);
+  });
+
   it("closing the panel unsubscribes and disposes the session", async () => {
     const panel = await open();
     panel.dispose();

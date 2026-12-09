@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { cancelApproval } from "../handoff/approval";
 import type { PlanStore } from "../plan/PlanStore";
 import type { Section } from "../plan/types";
 import type { HostToWebview, WebviewToHost } from "../protocol";
@@ -57,6 +58,7 @@ export class PlanPanel {
   /** True once a turn was opened via start() or send(). */
   private turnOpened = false;
   private busy = false;
+  private signingOff = false;
   private disposed = false;
   private readonly disposables: { dispose(): void }[] = [];
 
@@ -126,8 +128,19 @@ export class PlanPanel {
           return;
         case "signOff":
           if (!this.handoff) throw new Error("Sign-off is not available");
-          return this.handoff();
+          if (this.signingOff) {
+            void vscode.window.showInformationMessage("Sign-off already in progress");
+            return;
+          }
+          this.signingOff = true;
+          try {
+            await this.handoff();
+          } finally {
+            this.signingOff = false;
+          }
+          return;
         case "reopen":
+          cancelApproval();
           return this.store.reopen();
       }
     } catch (e) {

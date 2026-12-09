@@ -61,6 +61,7 @@ describe("PlanStore", () => {
   });
   it("userDecide only works on captured/proposed", () => {
     const a = acceptAll(store, "vision");
+    store.userDecide(a.id, "rejected");
     expect(() => store.userDecide(a.id, "parked")).toThrow();
   });
   it("userDecide accepted with supersede marks targets superseded", () => {
@@ -111,6 +112,16 @@ describe("PlanStore", () => {
     store.reopen();
     expect(store.get().stage).toBe("review");
     expect(() => store.addProposed("vision", "x", "d")).not.toThrow();
+  });
+  it("userDecide lets the user demote accepted to rejected or parked, but not re-accept", () => {
+    const a = acceptAll(store, "vision");
+    const b = acceptAll(store, "vision", "y");
+    store.userDecide(a.id, "rejected");
+    store.userDecide(b.id, "parked");
+    expect(store.get().items.map((i) => i.status)).toEqual(["rejected", "parked"]);
+    const c = acceptAll(store, "vision", "z");
+    expect(() => store.userDecide(c.id, "accepted")).toThrow();
+    expect(() => store.userDecide(a.id, "accepted")).toThrow();
   });
   it("mutations throw while signed_off", () => {
     const a = acceptAll(store, "vision");
