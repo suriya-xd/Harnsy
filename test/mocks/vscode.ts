@@ -77,12 +77,47 @@ export enum ViewColumn {
   One = 1,
 }
 
+export enum StatusBarAlignment {
+  Left = 1,
+  Right = 2,
+}
+
+export class FakeStatusBarItem {
+  text = "";
+  tooltip = "";
+  command = "";
+  shown = false;
+  disposed = false;
+  show() {
+    this.shown = true;
+  }
+  dispose() {
+    this.disposed = true;
+  }
+}
+
+export class FakeTerminal {
+  sent: string[] = [];
+  shown = false;
+  constructor(readonly options: { name?: string; cwd?: string }) {}
+  show() {
+    this.shown = true;
+  }
+  sendText(t: string) {
+    this.sent.push(t);
+  }
+}
+
 export const __test = {
   panels: [] as FakeWebviewPanel[],
   commands: new Map<string, (...args: unknown[]) => unknown>(),
+  statusItems: [] as FakeStatusBarItem[],
+  terminals: [] as FakeTerminal[],
   reset() {
     this.panels.length = 0;
     this.commands.clear();
+    this.statusItems.length = 0;
+    this.terminals.length = 0;
     workspace.workspaceFolders = undefined;
   },
 };
@@ -91,6 +126,18 @@ export const window = {
   showInformationMessage: async (..._args: unknown[]): Promise<string | undefined> => undefined,
   showErrorMessage: async (..._args: unknown[]): Promise<string | undefined> => undefined,
   showInputBox: async (..._args: unknown[]): Promise<string | undefined> => undefined,
+  showWarningMessage: async (..._args: unknown[]): Promise<string | undefined> => undefined,
+  showTextDocument: async (..._args: unknown[]) => undefined,
+  createStatusBarItem: (..._args: unknown[]) => {
+    const i = new FakeStatusBarItem();
+    __test.statusItems.push(i);
+    return i;
+  },
+  createTerminal: (options: { name?: string; cwd?: string }) => {
+    const t = new FakeTerminal(options);
+    __test.terminals.push(t);
+    return t;
+  },
   createWebviewPanel: (viewType: string, title: string, showOptions: unknown, options: unknown) => {
     const p = new FakeWebviewPanel(viewType, title, showOptions, options);
     __test.panels.push(p);
@@ -100,6 +147,7 @@ export const window = {
 
 export const workspace = {
   workspaceFolders: undefined as { uri: Uri; name: string; index: number }[] | undefined,
+  openTextDocument: async (u: Uri) => ({ uri: u }),
 };
 
 export const commands = {

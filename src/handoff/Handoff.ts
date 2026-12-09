@@ -5,12 +5,18 @@ import { writeDocs } from "../plan/writeDocs";
 import { withChangeNotes } from "./changes";
 import { renderClaudeMd } from "./claudeMd";
 
+export const START_PROMPT = "Read CLAUDE.md and BUILD.md, then start milestone 1";
+export const UPDATE_PROMPT = "Read the latest Plan changes in CLAUDE.md and BUILD.md and apply them";
+
 export interface HandoffUi {
   confirmSignOff(): Promise<boolean>;
   reviewBuildMd(path: string): Promise<"approve" | "regenerate" | "edit" | undefined>;
   /** Status-bar "Approve BUILD.md" item: true when clicked, false if cancelled. */
   waitForApproval(): Promise<boolean>;
-  launchClaude(root: string): void;
+  /** Opens a terminal running `claude "<prompt>"`. */
+  launchClaude(root: string, prompt: string): void;
+  /** After a re-sign-off: tell the user to update the running build, offering a new terminal. */
+  planUpdated(root: string): void;
   info(msg: string): void;
   error(msg: string): void;
 }
@@ -50,13 +56,39 @@ export async function runHandoff(deps: HandoffDeps): Promise<void> {
       if (choice === "regenerate") continue;
       if (choice !== "approve") choice = (await ui.waitForApproval()) ? "approve" : undefined;
       if (choice === "approve") {
-        ui.launchClaude(root);
+        startBuild(ui, root, plan);
       } else {
-        ui.info("Plan stays signed off and BUILD.md is on disk. Reopen the plan or sign off again when you are ready.");
+        ui.info(
+          'Plan stays signed off and BUILD.md is on disk. Run "Ideation: Approve BUILD.md" when you are ready, or reopen the plan.',
+        );
       }
       return;
     }
   } catch (e) {
     ui.error(`Could not prepare BUILD.md: ${errText(e)}`);
   }
+}
+
+/** First sign-off starts the build; a re-sign-off must not start a second, conflicting one. */
+export function startBuild(ui: HandoffUi, root: string, plan: Plan): void {
+  if (plan.signOffs.length > 1) ui.planUpdated(root);
+  else ui.launchClaude(root, START_PROMPT);
+}
+
+/** "Approve BUILD.md" with no wait pending (toast closed, or after a restart): start the build if it is ready. */
+export async function approveExisting(deps: { root: string; store: PlanStore; fs?: FsLike; ui: HandoffUi }): Promise<void> {
+  const { root, store, ui } = deps;
+  const fs = deps.fs ?? nodeFsLike;
+  const plan = store.get();
+  if (plan.stage !== "signed_off") {
+    ui.info("Nothing to approve: sign off the plan first.");
+    return;
+  }
+  try {
+    await fs.readFile(path.join(root, "BUILD.md"));
+  } catch {
+    ui.info("BUILD.md was not found. Reopen the plan and sign off again to generate it.");
+    return;
+  }
+  startBuild(ui, root, plan);
 }

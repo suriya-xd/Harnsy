@@ -1,24 +1,37 @@
-/** A single pending "approve BUILD.md" wait, resolved by the status-bar command or cancelled. */
-let pending: ((approved: boolean) => void) | undefined;
+/** The single pending "approve BUILD.md" wait, resolved by the status-bar command or cancelled. */
+let current: { token: number; resolve: (approved: boolean) => void } | undefined;
+let nextToken = 0;
 
-/** Resolves true on approve(), false on cancel() (or when superseded by a newer wait). */
-export function beginApproval(): Promise<boolean> {
-  pending?.(false);
-  return new Promise<boolean>((resolve) => {
-    const me = (v: boolean) => {
-      if (pending === me) pending = undefined;
-      resolve(v);
+export interface ApprovalWait {
+  /** Identifies this wait, so a stale toast's Cancel cannot cancel a newer one. */
+  token: number;
+  /** True on approve(), false on cancelApproval() or when superseded by a newer wait. */
+  result: Promise<boolean>;
+}
+
+export function beginApproval(): ApprovalWait {
+  current?.resolve(false);
+  const token = ++nextToken;
+  const result = new Promise<boolean>((resolve) => {
+    current = {
+      token,
+      resolve: (v) => {
+        if (current?.token === token) current = undefined;
+        resolve(v);
+      },
     };
-    pending = me;
   });
+  return { token, result };
 }
 
-/** Resolves the pending wait with true; does nothing if none is pending. */
-export function approve(): void {
-  pending?.(true);
+/** Resolves the pending wait with true. Returns false when nothing was waiting. */
+export function approve(): boolean {
+  if (!current) return false;
+  current.resolve(true);
+  return true;
 }
 
-/** Resolves the pending wait with false; does nothing if none is pending. */
-export function cancelApproval(): void {
-  pending?.(false);
+/** Cancels the pending wait; given a token, only if that wait is still the pending one. */
+export function cancelApproval(token?: number): void {
+  if (current && (token === undefined || token === current.token)) current.resolve(false);
 }

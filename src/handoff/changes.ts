@@ -6,13 +6,20 @@ export interface PlanDiff {
   superseded: Item[];
 }
 
-/** Compares the previous sign-off's accepted ids with the plan's current item statuses. */
-export function diffPlans(prevAcceptedIds: string[], plan: Plan): PlanDiff {
+/**
+ * Compares two sign-offs' accepted ids. The plan's current items supply only titles and, for
+ * items that left the accepted set, whether they were superseded or removed.
+ */
+export function diffPlans(prevAcceptedIds: string[], nextAcceptedIds: string[], plan: Plan): PlanDiff {
   const prev = new Set(prevAcceptedIds);
+  const next = new Set(nextAcceptedIds);
+  const byId = new Map(plan.items.map((i) => [i.id, i]));
+  const items = (ids: string[]) => ids.map((id) => byId.get(id)).filter((i): i is Item => !!i);
+  const gone = items(prevAcceptedIds.filter((id) => !next.has(id)));
   return {
-    added: plan.items.filter((i) => i.status === "accepted" && !prev.has(i.id)),
-    removed: plan.items.filter((i) => prev.has(i.id) && (i.status === "rejected" || i.status === "parked")),
-    superseded: plan.items.filter((i) => prev.has(i.id) && i.status === "superseded"),
+    added: items(nextAcceptedIds.filter((id) => !prev.has(id))),
+    removed: gone.filter((i) => i.status !== "superseded"),
+    superseded: gone.filter((i) => i.status === "superseded"),
   };
 }
 
@@ -35,7 +42,8 @@ export function renderChangeNote(date: string, d: PlanDiff): string {
 export function changeNotes(plan: Plan): string {
   const notes: string[] = [];
   for (let n = 1; n < plan.signOffs.length; n++) {
-    const note = renderChangeNote(plan.signOffs[n].at.slice(0, 10), diffPlans(plan.signOffs[n - 1].acceptedIds, plan));
+    const [prev, cur] = [plan.signOffs[n - 1], plan.signOffs[n]];
+    const note = renderChangeNote(cur.at.slice(0, 10), diffPlans(prev.acceptedIds, cur.acceptedIds, plan));
     if (note) notes.push(note);
   }
   return notes.join("\n");

@@ -4,7 +4,7 @@ import * as vscode from "vscode";
 import { getApiKey, setApiKey } from "./auth";
 import { PlanPanel, type HandoffRunner, type SessionFactory } from "./panel/PlanPanel";
 import { generateBuildMd, type BuildSdk } from "./handoff/buildMd";
-import { runHandoff } from "./handoff/Handoff";
+import { approveExisting, runHandoff } from "./handoff/Handoff";
 import { approve } from "./handoff/approval";
 import { APPROVE_COMMAND, vscodeUi } from "./handoff/vscodeUi";
 import { PlanLoadError, PlanStore } from "./plan/PlanStore";
@@ -202,6 +202,25 @@ async function newProject(context: vscode.ExtensionContext): Promise<void> {
   PlanPanel.show(context, store, sessionFactory(context, store, root), handoffRunner(context, store, root));
 }
 
+/** Resolves a pending BUILD.md wait, or, with none pending, starts the build if the plan is signed off. */
+async function approveCommand(): Promise<void> {
+  if (approve()) return;
+  const root = workspaceRoot();
+  if (!root) return;
+  const store = storeFor(root);
+  try {
+    store.get();
+  } catch {
+    try {
+      await store.load(); // e.g. after a restart, before the panel was opened
+    } catch (e) {
+      void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+      return;
+    }
+  }
+  await approveExisting({ root, store, ui: vscodeUi() });
+}
+
 /** "Ideation: Set API Key": re-prompts and overwrites the stored key; the open panel's next message uses it. */
 async function setKeyCommand(context: vscode.ExtensionContext): Promise<void> {
   const key = await setApiKey(context.secrets, promptForKey);
@@ -215,7 +234,7 @@ export function activate(context: vscode.ExtensionContext): { storeFor: typeof s
   context.subscriptions.push(
     vscode.commands.registerCommand("ideation.sdkCheck", () => sdkCheck(context)),
     vscode.commands.registerCommand("ideation.newProject", () => newProject(context)),
-    vscode.commands.registerCommand(APPROVE_COMMAND, () => approve()),
+    vscode.commands.registerCommand(APPROVE_COMMAND, () => approveCommand()),
     vscode.commands.registerCommand("ideation.openPlan", () => openPlan(context)),
     vscode.commands.registerCommand("ideation.setApiKey", () => setKeyCommand(context)),
   );
