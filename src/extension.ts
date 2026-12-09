@@ -1,5 +1,12 @@
+import * as nodeFs from "node:fs/promises";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { getApiKey } from "./auth";
+import { PlanPanel, type SessionFactory } from "./panel/PlanPanel";
+import { PlanLoadError, PlanStore } from "./plan/PlanStore";
+import { writeDocs } from "./plan/writeDocs";
+import type { Plan } from "./plan/types";
+import { IdeationSession, type SessionSdk } from "./session/IdeationSession";
 
 // SDK packaging notes (verified by inspection, Windows x64, SDK 0.3.337):
 // - The SDK is ESM-only, so it is loaded with a dynamic import() and kept
@@ -49,14 +56,137 @@ async function sdkCheck(context: vscode.ExtensionContext): Promise<void> {
   }
 }
 
-export function activate(context: vscode.ExtensionContext): void {
-  const stub = (name: string) => () =>
-    void vscode.window.showInformationMessage(`${name}: not implemented yet`);
-  context.subscriptions.push(
-    vscode.commands.registerCommand("ideation.sdkCheck", () => sdkCheck(context)),
-    vscode.commands.registerCommand("ideation.newProject", stub("New Project")),
-    vscode.commands.registerCommand("ideation.openPlan", stub("Open Plan")),
+const SESSION_KEY = "ideation.sessionId";
+const HAS_CODE = "Ideation starts new projects; this folder already has code";
+
+/** One store per workspace root, shared by every panel opened on that root. */
+const stores = new Map<string, PlanStore>();
+
+function storeFor(root: string): PlanStore {
+  let store = stores.get(root);
+  if (!store) {
+    store = new PlanStore(root);
+    store.onDidChange(docsWriter(root));
+    stores.set(root, store);
+  }
+  return store;
+}
+
+/** Re-renders docs/plan on every change; writes are serialised and coalesced to the latest plan. */
+function docsWriter(root: string): (plan: Plan) => void {
+  let running = false;
+  let pending: Plan | undefined;
+  const drain = async () => {
+    running = true;
+    while (pending) {
+      const plan = structuredClone(pending);
+      pending = undefined;
+      try {
+        await writeDocs(root, plan);
+      } catch (e) {
+        void vscode.window.showErrorMessage(`Could not write plan docs: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    running = false;
+  };
+  return (plan) => {
+    pending = plan;
+    if (!running) void drain();
+  };
+}
+
+/** True if the folder's top level holds code: package.json, src/, *.py, go.mod or Cargo.toml. */
+export async function folderHasCode(dir: string): Promise<boolean> {
+  const entries = await nodeFs.readdir(dir, { withFileTypes: true });
+  return entries.some((e) =>
+    e.isDirectory()
+      ? e.name === "src"
+      : e.name === "package.json" || e.name === "go.mod" || e.name === "Cargo.toml" || e.name.endsWith(".py"),
   );
 }
 
-export function deactivate(): void {}
+async function exists(p: string): Promise<boolean> {
+  try {
+    await nodeFs.access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function workspaceRoot(): string | undefined {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder) void vscode.window.showErrorMessage("Open a folder first: ideation works inside a workspace folder.");
+  return folder?.uri.fsPath;
+}
+
+function sessionFactory(context: vscode.ExtensionContext, store: PlanStore, root: string): SessionFactory {
+  return async (onEvent) => {
+    const apiKey = await getApiKey(context.secrets, promptForKey);
+    if (!apiKey) return undefined;
+    const sdk = (await import("@anthropic-ai/claude-agent-sdk")) as unknown as SessionSdk;
+    return new IdeationSession({
+      sdk,
+      store,
+      apiKey,
+      cwd: root,
+      resumeId: context.workspaceState.get<string>(SESSION_KEY),
+      onEvent,
+      onSessionId: (id) => void context.workspaceState.update(SESSION_KEY, id),
+    });
+  };
+}
+
+async function openPlan(context: vscode.ExtensionContext): Promise<void> {
+  const root = workspaceRoot();
+  if (!root) return;
+  const store = storeFor(root);
+  if (PlanPanel.current?.store !== store) {
+    try {
+      await store.load();
+    } catch (e) {
+      void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+      if (!(e instanceof PlanLoadError)) console.error(e);
+      return;
+    }
+  }
+  PlanPanel.show(context, store, sessionFactory(context, store, root));
+}
+
+async function newProject(context: vscode.ExtensionContext): Promise<void> {
+  const root = workspaceRoot();
+  if (!root) return;
+  if (await exists(path.join(root, ".ideation", "plan.json"))) {
+    const open = await vscode.window.showInformationMessage("This folder already has an ideation plan.", "Open Plan");
+    if (open === "Open Plan") await openPlan(context);
+    return;
+  }
+  if (await folderHasCode(root)) {
+    void vscode.window.showErrorMessage(HAS_CODE);
+    return;
+  }
+  const name = (await vscode.window.showInputBox({ prompt: "Project name", ignoreFocusOut: true }))?.trim();
+  if (!name) return;
+  const store = storeFor(root);
+  try {
+    await store.create(name);
+  } catch (e) {
+    void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+    return;
+  }
+  // A new project must not resume an older project's conversation.
+  await context.workspaceState.update(SESSION_KEY, undefined);
+  PlanPanel.show(context, store, sessionFactory(context, store, root));
+}
+
+export function activate(context: vscode.ExtensionContext): void {
+  context.subscriptions.push(
+    vscode.commands.registerCommand("ideation.sdkCheck", () => sdkCheck(context)),
+    vscode.commands.registerCommand("ideation.newProject", () => newProject(context)),
+    vscode.commands.registerCommand("ideation.openPlan", () => openPlan(context)),
+  );
+}
+
+export function deactivate(): void {
+  PlanPanel.current?.dispose();
+}

@@ -1,0 +1,183 @@
+import * as vscode from "vscode";
+import type { PlanStore } from "../plan/PlanStore";
+import type { Section } from "../plan/types";
+import type { HostToWebview, WebviewToHost } from "../protocol";
+import type { SessionEvent } from "../session/IdeationSession";
+
+export interface SessionLike {
+  start(): void;
+  send(text: string): void;
+  interrupt(): Promise<void>;
+  dispose(): void;
+}
+
+/** Builds a session; resolves undefined when it cannot (e.g. the API key prompt was cancelled). */
+export type SessionFactory = (onEvent: (e: SessionEvent) => void) => Promise<SessionLike | undefined>;
+
+const SECTIONS: Section[] = ["vision", "users", "features", "stack", "design", "decisions"];
+const DECISIONS = ["accepted", "rejected", "parked"];
+const NO_SESSION = "Could not start Claude: an Anthropic API key is required. Send a message to try again.";
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** The single ideation webview panel. All plan mutations from the UI go through here. */
+export class PlanPanel {
+  static current: PlanPanel | undefined;
+
+  static show(context: vscode.ExtensionContext, store: PlanStore, sessionFactory: SessionFactory): PlanPanel {
+    const cur = PlanPanel.current;
+    if (cur && cur.store === store) {
+      cur.panel.reveal(vscode.ViewColumn.Beside);
+      return cur;
+    }
+    cur?.dispose();
+    const media = vscode.Uri.joinPath(context.extensionUri, "media");
+    const panel = vscode.window.createWebviewPanel(
+      "ideation.plan",
+      "Ideation",
+      vscode.ViewColumn.Beside,
+      { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [media] },
+    );
+    PlanPanel.current = new PlanPanel(panel, media, store, sessionFactory);
+    return PlanPanel.current;
+  }
+
+  private session: SessionLike | undefined;
+  private starting: Promise<void> | undefined;
+  private busy = false;
+  private disposed = false;
+  private readonly disposables: { dispose(): void }[] = [];
+
+  private constructor(
+    private readonly panel: vscode.WebviewPanel,
+    media: vscode.Uri,
+    readonly store: PlanStore,
+    private readonly sessionFactory: SessionFactory,
+  ) {
+    panel.webview.html = html(panel.webview, media);
+    const unsubscribe = store.onDidChange((plan) => this.post({ type: "plan", plan }));
+    this.disposables.push(
+      { dispose: unsubscribe },
+      panel.webview.onDidReceiveMessage((m: WebviewToHost) => this.handle(m)),
+      panel.onDidDispose(() => this.dispose()),
+    );
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (PlanPanel.current === this) PlanPanel.current = undefined;
+    for (const d of this.disposables.splice(0)) d.dispose();
+    this.session?.dispose();
+    this.session = undefined;
+    this.panel.dispose();
+  }
+
+  private post(msg: HostToWebview): void {
+    if (!this.disposed) void this.panel.webview.postMessage(msg);
+  }
+
+  private setBusy(busy: boolean): void {
+    this.busy = busy;
+    this.post({ type: "busy", busy });
+  }
+
+  private onEvent = (event: SessionEvent): void => {
+    if (this.disposed) return;
+    this.post({ type: "event", event });
+    if (event.kind === "turn_end" || event.kind === "error") this.setBusy(false);
+  };
+
+  private async handle(m: WebviewToHost): Promise<void> {
+    try {
+      switch (m?.type) {
+        case "ready":
+          this.post({ type: "plan", plan: this.store.get() });
+          this.post({ type: "busy", busy: this.busy });
+          if (!this.starting) this.starting = this.startSession();
+          return this.starting;
+        case "send":
+          if (typeof m.text !== "string" || !m.text.trim()) return;
+          return this.send(m.text);
+        case "interrupt":
+          await this.session?.interrupt();
+          return this.setBusy(false);
+        case "decide":
+          if (!DECISIONS.includes(m.status)) throw new Error(`Unknown decision ${String(m.status)}`);
+          return this.store.userDecide(String(m.id), m.status, m.supersede ? { supersede: m.supersede.map(String) } : {});
+        case "addItem":
+          if (!SECTIONS.includes(m.section)) throw new Error(`Unknown section ${String(m.section)}`);
+          if (!String(m.title ?? "").trim()) throw new Error("An item needs a title");
+          this.store.addUserItemDirect(m.section, String(m.title).trim(), String(m.detail ?? "").trim());
+          return;
+        case "signOff":
+          void vscode.window.showInformationMessage("Sign-off arrives in the next build step");
+          return;
+        case "reopen":
+          return this.store.reopen();
+      }
+    } catch (e) {
+      void vscode.window.showErrorMessage(errText(e));
+    }
+  }
+
+  /** Builds the session (once per panel) and starts the interview. */
+  private async startSession(): Promise<void> {
+    const session = await this.makeSession();
+    if (!session) return;
+    this.setBusy(true);
+    session.start();
+  }
+
+  private async send(text: string): Promise<void> {
+    this.setBusy(true);
+    // A missing session (e.g. key prompt cancelled earlier) is retried on send.
+    if (!this.session) {
+      await this.starting;
+      this.starting = undefined;
+      if (!this.session && !(await this.makeSession())) return;
+    }
+    this.session!.send(text);
+  }
+
+  private async makeSession(): Promise<SessionLike | undefined> {
+    let session: SessionLike | undefined;
+    try {
+      session = await this.sessionFactory(this.onEvent);
+    } catch (e) {
+      this.onEvent({ kind: "error", message: `Could not start Claude: ${errText(e)}` });
+      return undefined;
+    }
+    if (this.disposed) {
+      session?.dispose();
+      return undefined;
+    }
+    if (!session) {
+      this.onEvent({ kind: "error", message: NO_SESSION });
+      return undefined;
+    }
+    this.session = session;
+    return session;
+  }
+}
+
+function html(webview: vscode.Webview, media: vscode.Uri): string {
+  const js = webview.asWebviewUri(vscode.Uri.joinPath(media, "main.js"));
+  const css = webview.asWebviewUri(vscode.Uri.joinPath(media, "main.css"));
+  const csp =
+    `default-src 'none'; style-src ${webview.cspSource}; ` +
+    `script-src ${webview.cspSource}; img-src ${webview.cspSource} data:;`;
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${css}">
+<title>Ideation</title>
+</head>
+<body>
+<div id="root"></div>
+<script type="module" src="${js}"></script>
+</body>
+</html>`;
+}
