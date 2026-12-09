@@ -9,7 +9,8 @@ export type SessionEvent =
   | { kind: "tool_chip"; name: string }
   | { kind: "question"; question: string; choices?: string[] }
   | { kind: "turn_end" }
-  | { kind: "error"; message: string };
+  /** code "auth": the API key was rejected. */
+  | { kind: "error"; message: string; code?: "auth" };
 
 interface QueryLike extends AsyncIterable<SDKMessage> {
   interrupt?(): Promise<void>;
@@ -28,16 +29,30 @@ export interface IdeationDeps {
   resumeId?: string;
   onEvent: (e: SessionEvent) => void;
   onSessionId: (id: string) => void;
+  /** The saved session id could not be resumed and was dropped; forget it. */
+  onSessionReset?: () => void;
 }
 
 const PREFIX = "mcp__plan__";
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const AUTH_RE = /\b401\b|authenticat|invalid[ -]?(x-)?api[ -]?key/i;
+const RESET_NOTE = " (Could not resume the previous conversation; your next message starts a fresh one with the current plan.)";
 
 interface Active {
   query: QueryLike;
   queue: InputQueue;
   /** Serialises pushes so the async snapshot always precedes user text. */
   chain: Promise<void>;
+  /** This query was started with options.resume. */
+  resumed: boolean;
+  /** A system/init message has arrived. */
+  initSeen: boolean;
+  /** User messages pushed whose result has not arrived yet. */
+  openTurns: number;
+  /** Turns whose messages and result are dropped because the user interrupted them. */
+  suppressTurns: number;
+  /** An assistant message in the current turn reported authentication_failed. */
+  authFailed: boolean;
 }
 
 export class IdeationSession {
@@ -58,6 +73,7 @@ export class IdeationSession {
     if (this.disposed) return;
     if (this.active) {
       const a = this.active;
+      a.openTurns++;
       a.chain = a.chain.then(() => a.queue.push(text));
     } else {
       // New query: merge snapshot and text into one user message so the model runs a single turn.
@@ -65,9 +81,12 @@ export class IdeationSession {
     }
   }
 
+  /** Stops the turn in flight; everything that turn still sends, including its result, is dropped. */
   async interrupt(): Promise<void> {
+    const a = this.active;
+    if (a && a.openTurns > a.suppressTurns) a.suppressTurns++;
     try {
-      await this.active?.query.interrupt?.();
+      await a?.query.interrupt?.();
     } catch (e) {
       this.deps.onEvent({ kind: "error", message: errText(e) });
     }
@@ -108,7 +127,16 @@ export class IdeationSession {
       ...(this.lastSessionId ? { resume: this.lastSessionId } : {}),
     };
     const query = sdk.query({ prompt: queue, options });
-    const active: Active = { query, queue, chain: Promise.resolve() };
+    const active: Active = {
+      query,
+      queue,
+      chain: Promise.resolve(),
+      resumed: !!this.lastSessionId,
+      initSeen: false,
+      openTurns: 1,
+      suppressTurns: 0,
+      authFailed: false,
+    };
     active.chain = this.snapshotMessage(firstText).then(
       (t) => queue.push(t),
       (e) => {
@@ -129,7 +157,7 @@ export class IdeationSession {
         ? `\n\n${firstText}`
         : store.get().items.length === 0
           ? "\n\nBegin the interview."
-          : "";
+          : "\n\nContinue the interview.";
     return `Current plan snapshot:\n${r.content[0].text}${tail}`;
   }
 
@@ -138,7 +166,7 @@ export class IdeationSession {
     try {
       for await (const msg of active.query) {
         if (this.active !== active) return;
-        this.handle(msg);
+        this.handle(active, msg);
       }
       if (this.active === active) this.fail(active, "Session ended unexpectedly.");
     } catch (e) {
@@ -154,25 +182,49 @@ export class IdeationSession {
     } catch {
       /* ignore */
     }
-    this.deps.onEvent({ kind: "error", message });
+    this.emitError(message + (this.resetIfStaleResume(active) ? RESET_NOTE : ""));
   }
 
-  private handle(msg: SDKMessage): void {
+  private emitError(message: string, auth = AUTH_RE.test(message)): void {
+    this.deps.onEvent({ kind: "error", message, ...(auth ? { code: "auth" as const } : {}) });
+  }
+
+  /** A resumed query that fails before init means the saved id is unusable: drop it so the next query starts fresh. */
+  private resetIfStaleResume(active: Active): boolean {
+    if (!active.resumed || active.initSeen || !this.lastSessionId) return false;
+    this.lastSessionId = undefined;
+    this.deps.onSessionReset?.();
+    return true;
+  }
+
+  private handle(active: Active, msg: SDKMessage): void {
     const { onEvent, onSessionId } = this.deps;
     const m = msg as any;
     if (m.type === "system" && m.subtype === "init") {
+      active.initSeen = true;
       this.lastSessionId = m.session_id;
       onSessionId(m.session_id);
     } else if (m.type === "assistant") {
+      if (m.error === "authentication_failed") active.authFailed = true;
+      // An interrupted turn's leftovers and the CLI's own error text ("run /login") are not shown.
+      if (active.suppressTurns > 0 || m.error) return;
       for (const b of m.message?.content ?? []) {
         if (b.type === "text" && b.text) onEvent({ kind: "assistant_text", text: b.text });
         else if (b.type === "tool_use") onEvent({ kind: "tool_chip", name: String(b.name).replace(PREFIX, "") });
       }
     } else if (m.type === "result") {
-      if (m.is_error || String(m.subtype).startsWith("error_")) {
-        const detail = m.errors?.length ? m.errors.join("; ") : m.result ?? m.subtype;
-        onEvent({ kind: "error", message: String(detail) });
-      } else onEvent({ kind: "turn_end" });
+      if (active.openTurns > 0) active.openTurns--;
+      const authFailed = active.authFailed;
+      active.authFailed = false;
+      if (active.suppressTurns > 0) {
+        active.suppressTurns--;
+        return;
+      }
+      const isError = m.is_error || String(m.subtype).startsWith("error_") || authFailed;
+      if (!isError) return onEvent({ kind: "turn_end" });
+      const detail = String(m.errors?.length ? m.errors.join("; ") : m.result ?? m.subtype);
+      const reset = this.resetIfStaleResume(active);
+      this.emitError(detail + (reset ? RESET_NOTE : ""), authFailed || AUTH_RE.test(detail));
     }
   }
 }

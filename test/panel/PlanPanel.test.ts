@@ -221,6 +221,30 @@ describe("PlanPanel", () => {
   });
 });
 
+describe("ideation.setApiKey (#2)", () => {
+  it("is contributed and registered; it overwrites the key and resets the open panel's session", async () => {
+    const pkg = JSON.parse(await fs.readFile(path.join(__dirname, "..", "..", "package.json"), "utf8"));
+    expect(pkg.contributes.commands).toContainEqual({ command: "ideation.setApiKey", title: "Ideation: Set API Key" });
+    __test.reset();
+    const ctx = fakeContext();
+    const saved = new Map<string, string>([["ideation.anthropicApiKey", "sk-old"]]);
+    ctx.secrets = {
+      get: async (k: string) => saved.get(k),
+      store: async (k: string, v: string) => void saved.set(k, v),
+      delete: async (k: string) => void saved.delete(k),
+    };
+    activate(ctx);
+    PlanPanel.show(ctx, store, factory as any);
+    await __test.panels.at(-1)!.receive({ type: "ready" });
+    vi.spyOn(window, "showInputBox").mockResolvedValue("sk-new");
+    await __test.commands.get("ideation.setApiKey")!();
+    expect(saved.get("ideation.anthropicApiKey")).toBe("sk-new");
+    expect(session.dispose).toHaveBeenCalled();
+    await __test.panels.at(-1)!.receive({ type: "send", text: "hi" });
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("ideation.newProject", () => {
   let dir: string;
   beforeEach(async () => {

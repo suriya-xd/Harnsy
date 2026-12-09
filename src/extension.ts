@@ -1,7 +1,7 @@
 import * as nodeFs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { getApiKey } from "./auth";
+import { getApiKey, setApiKey } from "./auth";
 import { PlanPanel, type HandoffRunner, type SessionFactory } from "./panel/PlanPanel";
 import { generateBuildMd, type BuildSdk } from "./handoff/buildMd";
 import { runHandoff } from "./handoff/Handoff";
@@ -140,6 +140,7 @@ function sessionFactory(context: vscode.ExtensionContext, store: PlanStore, root
       resumeId: context.workspaceState.get<string>(SESSION_KEY),
       onEvent,
       onSessionId: (id) => void context.workspaceState.update(SESSION_KEY, id),
+      onSessionReset: () => void context.workspaceState.update(SESSION_KEY, undefined),
     });
   };
 }
@@ -201,6 +202,14 @@ async function newProject(context: vscode.ExtensionContext): Promise<void> {
   PlanPanel.show(context, store, sessionFactory(context, store, root), handoffRunner(context, store, root));
 }
 
+/** "Ideation: Set API Key": re-prompts and overwrites the stored key; the open panel's next message uses it. */
+async function setKeyCommand(context: vscode.ExtensionContext): Promise<void> {
+  const key = await setApiKey(context.secrets, promptForKey);
+  if (!key) return;
+  PlanPanel.current?.resetSession();
+  void vscode.window.showInformationMessage("Anthropic API key saved.");
+}
+
 /** Returns a test accessor for the e2e smoke test. */
 export function activate(context: vscode.ExtensionContext): { storeFor: typeof storeFor } {
   context.subscriptions.push(
@@ -208,6 +217,7 @@ export function activate(context: vscode.ExtensionContext): { storeFor: typeof s
     vscode.commands.registerCommand("ideation.newProject", () => newProject(context)),
     vscode.commands.registerCommand(APPROVE_COMMAND, () => approve()),
     vscode.commands.registerCommand("ideation.openPlan", () => openPlan(context)),
+    vscode.commands.registerCommand("ideation.setApiKey", () => setKeyCommand(context)),
   );
   return { storeFor };
 }

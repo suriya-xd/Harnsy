@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import type * as vscode from "vscode";
-import { getApiKey } from "../src/auth";
+import { clearApiKey, getApiKey, setApiKey } from "../src/auth";
 
 function memorySecrets(initial: Record<string, string> = {}): vscode.SecretStorage {
   const map = new Map(Object.entries(initial));
@@ -32,5 +32,25 @@ describe("getApiKey", () => {
     const secrets = memorySecrets();
     expect(await getApiKey(secrets, async () => undefined)).toBeUndefined();
     expect(await secrets.get("ideation.anthropicApiKey")).toBeUndefined();
+  });
+});
+
+describe("setApiKey / clearApiKey (#2)", () => {
+  it("setApiKey always prompts and overwrites the stored key", async () => {
+    const secrets = memorySecrets({ "ideation.anthropicApiKey": "sk-old" });
+    expect(await setApiKey(secrets, async () => "sk-new")).toBe("sk-new");
+    expect(await secrets.get("ideation.anthropicApiKey")).toBe("sk-new");
+  });
+  it("setApiKey keeps the old key when the prompt is cancelled", async () => {
+    const secrets = memorySecrets({ "ideation.anthropicApiKey": "sk-old" });
+    expect(await setApiKey(secrets, async () => undefined)).toBeUndefined();
+    expect(await secrets.get("ideation.anthropicApiKey")).toBe("sk-old");
+  });
+  it("clearApiKey deletes it so the next getApiKey prompts", async () => {
+    const secrets = memorySecrets({ "ideation.anthropicApiKey": "sk-bad" });
+    await clearApiKey(secrets);
+    const prompt = vi.fn(async () => "sk-good");
+    expect(await getApiKey(secrets, prompt)).toBe("sk-good");
+    expect(prompt).toHaveBeenCalledOnce();
   });
 });

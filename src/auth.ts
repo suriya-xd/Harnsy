@@ -14,3 +14,19 @@ export async function getApiKey(
   await secrets.store(API_KEY_SECRET, entered);
   return entered;
 }
+
+/** Always prompts; stores and returns the new key. Undefined (old key kept) if cancelled. */
+export async function setApiKey(
+  secrets: vscode.SecretStorage,
+  prompt: () => Promise<string | undefined>,
+): Promise<string | undefined> {
+  const entered = (await prompt())?.trim();
+  if (!entered) return undefined;
+  await secrets.store(API_KEY_SECRET, entered);
+  return entered;
+}
+
+/** Forgets the stored key (e.g. after Anthropic rejected it), so the next use prompts again. */
+export async function clearApiKey(secrets: vscode.SecretStorage): Promise<void> {
+  await secrets.delete(API_KEY_SECRET);
+}

@@ -32,6 +32,10 @@
       {
         "command": "ideation.openPlan",
         "title": "Ideation: Open Plan"
+      },
+      {
+        "command": "ideation.setApiKey",
+        "title": "Ideation: Set API Key"
       }
     ]
   },

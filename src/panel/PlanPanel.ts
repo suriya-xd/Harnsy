@@ -88,6 +88,13 @@ export class PlanPanel {
     this.panel.dispose();
   }
 
+  /** Drops the current session (e.g. after the API key changed); the next send builds a new one. */
+  resetSession(): void {
+    this.session?.dispose();
+    this.session = undefined;
+    if (this.busy) this.setBusy(false);
+  }
+
   private post(msg: HostToWebview): void {
     if (!this.disposed) void this.panel.webview.postMessage(msg);
   }
