@@ -19,3 +19,4 @@ Needs VS Code UI and an Anthropic API key. Use a fresh empty folder.
 - [ ] At BUILD.md review choose Edit, then close the "Edit BUILD.md" toast with its X: the status-bar "Approve BUILD.md" item stays. Later run "Ideation: Approve BUILD.md" from the Command Palette: the terminal launches `claude`.
 - [ ] Re-sign-off with the first build still running: no second terminal starts; an info message asks you to tell the running session to apply the Plan changes, and "Open new terminal" runs `claude "Read the latest Plan changes in CLAUDE.md and BUILD.md and apply them"`.
 - [ ] After a VS Code restart, run "Ideation: Open Plan" (the panel is not restored automatically).
+- [ ] Press Stop while Claude is answering, then send another message: no error entry appears for the stopped turn, and the next reply arrives and re-enables the composer.
