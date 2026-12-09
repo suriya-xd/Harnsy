@@ -38,7 +38,14 @@ export class SlowFs extends MemFs {
     if (this.failOn.has(n)) throw new Error(`injected write failure #${n}`);
     await super.writeFile(p, data);
   }
+  /** Error codes the next rename calls reject with, in order (e.g. "EPERM"). */
+  renameFailures: string[] = [];
+  /** Total rename calls, including failed ones. */
+  renameAttempts = 0;
   async rename(from: string, to: string): Promise<void> {
+    this.renameAttempts++;
+    const code = this.renameFailures.shift();
+    if (code) throw Object.assign(new Error(`${code}: injected rename failure`), { code });
     await super.rename(from, to);
     if (!to.includes(".bak-")) this.landed.push(JSON.parse(this.files.get(this.n(to))!).items.length);
   }

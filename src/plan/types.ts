@@ -4,6 +4,8 @@ export type Stage = (typeof STAGES)[number];
 export type Section = "vision" | "users" | "features" | "stack" | "design" | "decisions";
 export type Status = "captured" | "proposed" | "accepted" | "rejected" | "parked" | "superseded";
 
+export type Priority = "mvp" | "later";
+
 export interface Review {
   verdict: "solid" | "concerns";
   concerns: string[];
@@ -17,7 +19,7 @@ export interface Item {
   detail: string;
   origin: "user" | "claude";
   status: Status;
-  priority?: "mvp" | "later";
+  priority?: Priority;
   quote?: string;
   review?: Review;
   supersededBy?: string;

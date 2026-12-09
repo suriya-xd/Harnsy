@@ -27,6 +27,7 @@ const shapes = {
     title: z.string().describe("Short title for the idea"),
     detail: z.string().describe("Your concise summary of the idea"),
     quote: z.string().describe("The user's own words, verbatim, that this idea comes from"),
+    priority: priority.optional().describe("For features: mvp or later. Always set it for features."),
   },
   review_idea: {
     id: z.string().describe("Id of a captured (user) item, e.g. F1"),
@@ -89,7 +90,7 @@ export function planToolHandlers(store: PlanStore, ui: PlanUi) {
 
   return {
     record_user_idea: guard((a: Args<"record_user_idea">) => {
-      const it = store.addCaptured(a.section, a.title, a.detail, a.quote);
+      const it = store.addCaptured(a.section, a.title, a.detail, a.quote, a.priority);
       return ok(`Recorded ${it.id} (captured, awaiting user confirmation).`);
     }),
     review_idea: guard((a: Args<"review_idea">) => {

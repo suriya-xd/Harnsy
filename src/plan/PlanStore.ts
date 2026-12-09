@@ -2,7 +2,7 @@ import * as nodeFs from "node:fs/promises";
 import * as path from "node:path";
 import { missingFor } from "./checklists";
 import { STAGES } from "./types";
-import type { Item, Plan, Review, Section, Stage, Status } from "./types";
+import type { Item, Plan, Priority, Review, Section, Stage, Status } from "./types";
 
 /** Minimal filesystem surface so the store is testable without disk. readFile must reject with code "ENOENT" when missing. */
 export interface FsLike {
@@ -35,6 +35,7 @@ const PREFIX: Record<Section, string> = {
 export class PlanStore {
   private plan?: Plan;
   private listeners = new Set<(p: Plan) => void>();
+  private writeErrorListeners = new Set<(e: Error) => void>();
   private queue: Promise<void> = Promise.resolve();
   private lastWrite: Promise<void> = Promise.resolve();
   private readonly file: string;
@@ -59,13 +60,14 @@ export class PlanStore {
     } catch {
       parsed = undefined;
     }
-    if (!isPlan(parsed)) {
+    const problem = parsed === undefined ? "not valid JSON" : planProblem(parsed);
+    if (problem) {
       const backup = `${this.file}.bak-${Date.now()}`;
       await this.fs.rename(this.file, backup);
-      throw new PlanLoadError(`plan.json is corrupt; moved to ${backup}`, "corrupt", backup);
+      throw new PlanLoadError(`plan.json is invalid (${problem}); moved to ${backup}`, "corrupt", backup);
     }
-    this.plan = parsed;
-    return parsed;
+    this.plan = parsed as Plan;
+    return this.plan;
   }
 
   async create(projectName: string): Promise<Plan> {
@@ -91,6 +93,12 @@ export class PlanStore {
     return () => this.listeners.delete(listener);
   }
 
+  /** Called with the error when a plan.json write finally fails (after retries). */
+  onWriteError(listener: (e: Error) => void): () => void {
+    this.writeErrorListeners.add(listener);
+    return () => this.writeErrorListeners.delete(listener);
+  }
+
   /** Resolves once all queued writes have landed; rejects if the latest write failed. */
   flush(): Promise<void> {
     return this.lastWrite;
@@ -98,11 +106,11 @@ export class PlanStore {
 
   // ---- Claude-side mutations (can never accept/reject/park/supersede) ----
 
-  addCaptured(section: Section, title: string, detail: string, quote: string): Item {
-    return this.add({ section, title, detail, origin: "user", status: "captured", quote });
+  addCaptured(section: Section, title: string, detail: string, quote: string, priority?: Priority): Item {
+    return this.add({ section, title, detail, origin: "user", status: "captured", quote, ...(priority && { priority }) });
   }
 
-  addProposed(section: Section, title: string, detail: string, priority?: "mvp" | "later"): Item {
+  addProposed(section: Section, title: string, detail: string, priority?: Priority): Item {
     return this.add({ section, title, detail, origin: "claude", status: "proposed", ...(priority && { priority }) });
   }
 
@@ -114,7 +122,7 @@ export class PlanStore {
     this.commit();
   }
 
-  updateDetail(id: string, patch: { title?: string; detail?: string; priority?: "mvp" | "later" }): void {
+  updateDetail(id: string, patch: { title?: string; detail?: string; priority?: Priority }): void {
     this.mutable();
     const item = this.find(id);
     if (item.status !== "captured" && item.status !== "proposed") {
@@ -139,12 +147,23 @@ export class PlanStore {
 
   // ---- User-side mutations (UI only; never expose to Claude tools) ----
 
+  /**
+   * The user's decision on an item. Allowed transitions:
+   * captured/proposed -> accepted/rejected/parked; accepted -> rejected/parked;
+   * parked -> accepted/rejected. Demoting an accepted item restores the items it superseded.
+   */
   userDecide(id: string, status: "accepted" | "rejected" | "parked", opts: { supersede?: string[] } = {}): void {
     this.mutable();
     const item = this.find(id);
-    const demote = item.status === "accepted" && status !== "accepted";
-    if (item.status !== "captured" && item.status !== "proposed" && !demote) {
-      throw new Error(`${id} is ${item.status}; only captured or proposed items can be decided (accepted items can be rejected or parked)`);
+    const from = item.status;
+    const allowed =
+      from === "captured" || from === "proposed" ||
+      (from === "accepted" && status !== "accepted") ||
+      (from === "parked" && status !== "parked");
+    if (!allowed) {
+      throw new Error(
+        `${id} is ${from}; it cannot become ${status} (open items can be decided, accepted items rejected or parked, parked items accepted or rejected)`,
+      );
     }
     const targets = (opts.supersede ?? []).map((t) => this.find(t));
     if (targets.length) {
@@ -160,12 +179,41 @@ export class PlanStore {
         t.status = "superseded";
         t.supersededBy = id;
       }
+    } else if (from === "accepted") {
+      // Undo what this item superseded, so rejecting one item never loses another.
+      for (const t of this.get().items) {
+        if (t.status === "superseded" && t.supersededBy === id) {
+          t.status = "accepted";
+          delete t.supersededBy;
+        }
+      }
     }
     this.commit();
   }
 
-  addUserItemDirect(section: Section, title: string, detail: string): Item {
-    return this.add({ section, title, detail, origin: "user", status: "accepted" });
+  /** The user restores a rejected item to proposed so it can be decided again. */
+  userRestore(id: string): void {
+    this.mutable();
+    const item = this.find(id);
+    if (item.status !== "rejected") throw new Error(`${id} is ${item.status}; only rejected items can be restored`);
+    item.status = "proposed";
+    this.commit();
+  }
+
+  /** The user sets an item's priority; allowed on captured, proposed and accepted items. */
+  userSetPriority(id: string, priority: Priority): void {
+    this.mutable();
+    if (!PRIORITIES.includes(priority)) throw new Error(`Unknown priority ${String(priority)}`);
+    const item = this.find(id);
+    if (item.status !== "captured" && item.status !== "proposed" && item.status !== "accepted") {
+      throw new Error(`${id} is ${item.status}; its priority cannot be changed`);
+    }
+    item.priority = priority;
+    this.commit();
+  }
+
+  addUserItemDirect(section: Section, title: string, detail: string, priority?: Priority): Item {
+    return this.add({ section, title, detail, origin: "user", status: "accepted", ...(priority && { priority }) });
   }
 
   signOff(): Plan {
@@ -191,6 +239,19 @@ export class PlanStore {
   }
 
   // ---- internals ----
+
+  /** OneDrive and virus scanners briefly lock files on Windows; retry those renames a few times. */
+  private async renameWithRetry(from: string, to: string): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.fs.rename(from, to);
+      } catch (e) {
+        const code = (e as { code?: string }).code;
+        if (attempt >= RENAME_RETRIES || !code || !RETRYABLE.includes(code)) throw e;
+        await new Promise((r) => setTimeout(r, 25 * 2 ** attempt));
+      }
+    }
+  }
 
   private add(fields: Omit<Item, "id" | "createdAt">): Item {
     this.mutable();
@@ -223,22 +284,72 @@ export class PlanStore {
       await this.fs.mkdir(path.dirname(this.file));
       const tmp = `${this.file}.tmp`;
       await this.fs.writeFile(tmp, snapshot);
-      await this.fs.rename(tmp, this.file);
+      await this.renameWithRetry(tmp, this.file);
     });
     this.lastWrite = write;
     this.queue = write.catch(() => {}); // a failed write must not block later ones
-    write.catch(() => {}); // avoid unhandled rejection; flush() surfaces it
+    write.catch((e) => {
+      // flush() also surfaces it; listeners tell the user.
+      const err = e instanceof Error ? e : new Error(String(e));
+      for (const l of [...this.writeErrorListeners]) l(err);
+    });
     for (const l of [...this.listeners]) l(plan);
   }
 }
 
+const RENAME_RETRIES = 3;
+const RETRYABLE = ["EPERM", "EBUSY", "EACCES"];
 const STATUSES: Status[] = ["captured", "proposed", "accepted", "rejected", "parked", "superseded"];
+const SECTIONS: Section[] = ["vision", "users", "features", "stack", "design", "decisions"];
+const ORIGINS = ["user", "claude"];
+const PRIORITIES: Priority[] = ["mvp", "later"];
+const VERDICTS = ["solid", "concerns"];
 
-function isPlan(p: unknown): p is Plan {
-  const o = p as Plan | undefined;
-  return (
-    !!o && typeof o === "object" && o.version === 1 && typeof o.projectName === "string" &&
-    STAGES.includes(o.stage) && Array.isArray(o.signOffs) && Array.isArray(o.items) &&
-    o.items.every((i) => i && typeof i.id === "string" && STATUSES.includes(i.status))
-  );
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const isStrArray = (v: unknown) => Array.isArray(v) && v.every((x) => typeof x === "string");
+const optStr = (v: unknown) => v === undefined || typeof v === "string";
+
+/** Why the value is not a usable Plan, or undefined when it is. */
+function planProblem(p: unknown): string | undefined {
+  if (!isObj(p)) return "not an object";
+  if (p.version !== 1) return "version must be 1";
+  if (typeof p.projectName !== "string") return "projectName must be a string";
+  if (!STAGES.includes(p.stage as Stage)) return `stage ${JSON.stringify(p.stage)} is not one of ${STAGES.join(", ")}`;
+  if (!Array.isArray(p.signOffs)) return "signOffs must be an array";
+  for (const s of p.signOffs) {
+    if (!isObj(s) || typeof s.at !== "string" || !isStrArray(s.acceptedIds)) {
+      return "signOffs entries need a string at and a string array acceptedIds";
+    }
+  }
+  if (!Array.isArray(p.items)) return "items must be an array";
+  const seen = new Set<string>();
+  for (const [n, i] of p.items.entries()) {
+    const where = `item ${n}${isObj(i) && typeof i.id === "string" ? ` (${i.id})` : ""}`;
+    const problem = itemProblem(i);
+    if (problem) return `${where}: ${problem}`;
+    const id = (i as Item).id;
+    if (seen.has(id)) return `duplicate item id ${id}`;
+    seen.add(id);
+  }
+  return undefined;
+}
+
+function itemProblem(i: unknown): string | undefined {
+  if (!isObj(i)) return "item is not an object";
+  if (typeof i.id !== "string" || !i.id) return "id must be a non-empty string";
+  if (!SECTIONS.includes(i.section as Section)) return `section ${JSON.stringify(i.section)} is not one of ${SECTIONS.join(", ")}`;
+  if (typeof i.title !== "string") return "title must be a string";
+  if (typeof i.detail !== "string") return "detail must be a string";
+  if (!ORIGINS.includes(i.origin as string)) return `origin ${JSON.stringify(i.origin)} must be user or claude`;
+  if (!STATUSES.includes(i.status as Status)) return `status ${JSON.stringify(i.status)} is not one of ${STATUSES.join(", ")}`;
+  if (i.priority !== undefined && !PRIORITIES.includes(i.priority as Priority)) return `priority ${JSON.stringify(i.priority)} must be mvp or later`;
+  if (!optStr(i.quote)) return "quote must be a string";
+  if (!optStr(i.supersededBy)) return "supersededBy must be a string";
+  if (i.review !== undefined) {
+    const r = i.review;
+    if (!isObj(r) || !VERDICTS.includes(r.verdict as string) || !isStrArray(r.concerns) || !isStrArray(r.conflictsWith)) {
+      return "review needs verdict solid|concerns and string arrays concerns and conflictsWith";
+    }
+  }
+  return undefined;
 }

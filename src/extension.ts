@@ -71,6 +71,9 @@ function storeFor(root: string): PlanStore {
   if (!store) {
     store = new PlanStore(root);
     store.onDidChange(docsWriter(root));
+    store.onWriteError(
+      (e) => void vscode.window.showErrorMessage(`Could not save .ideation/plan.json: ${e.message}. Your latest change is only in memory.`),
+    );
     stores.set(root, store);
   }
   return store;

@@ -210,3 +210,200 @@ describe("PlanStore", () => {
     expect(onDisk.items.map((i: Item) => i.title)).toEqual(["lost?", "kept"]);
   });
 });
+
+describe("PlanStore user-side priority (#1)", () => {
+  it("addCaptured passes an optional priority through", () => {
+    expect(store.addCaptured("features", "F", "d", "q", "mvp")).toMatchObject({ status: "captured", priority: "mvp" });
+  });
+  it("addUserItemDirect takes an optional priority", () => {
+    expect(store.addUserItemDirect("features", "t", "d", "later")).toMatchObject({ status: "accepted", priority: "later" });
+  });
+  it("userSetPriority works on captured, proposed and accepted items", () => {
+    const c = store.addCaptured("features", "c", "d", "q");
+    const p = store.addProposed("features", "p", "d");
+    const a = acceptAll(store, "features", "a");
+    store.userSetPriority(c.id, "mvp");
+    store.userSetPriority(p.id, "later");
+    store.userSetPriority(a.id, "mvp");
+    expect(store.get().items.map((i) => i.priority)).toEqual(["mvp", "later", "mvp"]);
+  });
+  it("userSetPriority lets an accepted user feature satisfy the features checklist", () => {
+    store.get().stage = "features";
+    const f = store.addUserItemDirect("features", "Mine", "criterion");
+    expect(store.advanceStage().ok).toBe(false);
+    store.userSetPriority(f.id, "mvp");
+    expect(store.advanceStage()).toEqual({ ok: true, stage: "stack" });
+  });
+  it("userSetPriority refuses rejected/parked/superseded items, bad values and signed_off", () => {
+    const r = store.addProposed("features", "r", "d");
+    store.userDecide(r.id, "rejected");
+    expect(() => store.userSetPriority(r.id, "mvp")).toThrow(/rejected/);
+    const ok = store.addProposed("features", "ok", "d");
+    expect(() => store.userSetPriority(ok.id, "soon" as any)).toThrow(/priority/);
+    acceptAll(store, "vision");
+    store.userDecide(ok.id, "accepted");
+    store.get().stage = "review";
+    store.signOff();
+    expect(() => store.userSetPriority(ok.id, "later")).toThrow(/signed off/);
+  });
+});
+
+describe("PlanStore user corrections (#6)", () => {
+  it("parked items can be accepted or rejected", () => {
+    const a = store.addProposed("vision", "a", "d");
+    const b = store.addProposed("vision", "b", "d");
+    store.userDecide(a.id, "parked");
+    store.userDecide(b.id, "parked");
+    store.userDecide(a.id, "accepted");
+    store.userDecide(b.id, "rejected");
+    expect(store.get().items.map((i) => i.status)).toEqual(["accepted", "rejected"]);
+  });
+  it("parked item accepted with supersede marks targets", () => {
+    const old = acceptAll(store, "stack", "old");
+    const p = store.addProposed("stack", "new", "d");
+    store.userDecide(p.id, "parked");
+    store.userDecide(p.id, "accepted", { supersede: [old.id] });
+    expect(store.get().items[0]).toMatchObject({ status: "superseded", supersededBy: p.id });
+  });
+  it("userRestore moves a rejected item back to proposed, and nothing else", () => {
+    const r = store.addCaptured("vision", "r", "d", "q");
+    store.userDecide(r.id, "rejected");
+    store.userRestore(r.id);
+    expect(store.get().items[0].status).toBe("proposed");
+    expect(() => store.userRestore(r.id)).toThrow(/rejected/);
+    const a = acceptAll(store, "vision", "acc");
+    expect(() => store.userRestore(a.id)).toThrow();
+  });
+  it("userRestore throws while signed_off", () => {
+    const r = store.addProposed("vision", "r", "d");
+    store.userDecide(r.id, "rejected");
+    acceptAll(store, "vision");
+    store.get().stage = "review";
+    store.signOff();
+    expect(() => store.userRestore(r.id)).toThrow(/signed off/);
+  });
+  it("demoting an accepted item restores the items it superseded", () => {
+    const old1 = acceptAll(store, "stack", "o1");
+    const old2 = acceptAll(store, "stack", "o2");
+    const nu = store.addProposed("stack", "new", "d");
+    store.userDecide(nu.id, "accepted", { supersede: [old1.id, old2.id] });
+    store.userDecide(nu.id, "rejected");
+    for (const id of [old1.id, old2.id]) {
+      const i = store.get().items.find((x) => x.id === id)!;
+      expect(i.status).toBe("accepted");
+      expect(i.supersededBy).toBeUndefined();
+    }
+  });
+  it("parking a superseding item also restores its targets", () => {
+    const old = acceptAll(store, "stack", "o");
+    const nu = store.addProposed("stack", "new", "d");
+    store.userDecide(nu.id, "accepted", { supersede: [old.id] });
+    store.userDecide(nu.id, "parked");
+    expect(store.get().items[0]).toMatchObject({ status: "accepted" });
+    expect(store.get().items[0].supersededBy).toBeUndefined();
+  });
+  it("rejected and superseded items still cannot be decided directly", () => {
+    const r = store.addProposed("vision", "r", "d");
+    store.userDecide(r.id, "rejected");
+    expect(() => store.userDecide(r.id, "accepted")).toThrow();
+    expect(() => store.userDecide(r.id, "parked")).toThrow();
+    const p = store.addProposed("vision", "p", "d");
+    store.userDecide(p.id, "parked");
+    expect(() => store.userDecide(p.id, "parked")).toThrow();
+  });
+});
+
+describe("PlanStore write retries (#9)", () => {
+  it("retries a rename that fails with EPERM/EBUSY/EACCES and then lands", async () => {
+    const slow = new SlowFs();
+    const s = new PlanStore(ROOT, slow);
+    await s.create("P");
+    slow.renameFailures = ["EPERM", "EBUSY", "EACCES"];
+    const errors: unknown[] = [];
+    s.onWriteError((e) => errors.push(e));
+    s.addProposed("vision", "t", "d");
+    await s.flush();
+    expect(JSON.parse(slow.files.get(FILE)!).items).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(slow.renameAttempts).toBe(1 + 4); // create + 3 failures + success
+  });
+  it("gives up after 3 retries and reports through onWriteError", async () => {
+    const slow = new SlowFs();
+    const s = new PlanStore(ROOT, slow);
+    await s.create("P");
+    slow.renameFailures = ["EPERM", "EPERM", "EPERM", "EPERM"];
+    const errors: Error[] = [];
+    s.onWriteError((e) => errors.push(e));
+    s.addProposed("vision", "t", "d");
+    await expect(s.flush()).rejects.toThrow(/EPERM/);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toMatch(/EPERM/);
+  });
+  it("does not retry other errors, and reports a failed writeFile too", async () => {
+    const slow = new SlowFs();
+    const s = new PlanStore(ROOT, slow);
+    await s.create("P");
+    slow.renameFailures = ["ENOSPC"];
+    const errors: Error[] = [];
+    s.onWriteError((e) => errors.push(e));
+    s.addProposed("vision", "a", "d");
+    await expect(s.flush()).rejects.toThrow(/ENOSPC/);
+    expect(slow.renameAttempts).toBe(2);
+    slow.failOn.add(2);
+    s.addProposed("vision", "b", "d");
+    await expect(s.flush()).rejects.toThrow(/injected/);
+    expect(errors).toHaveLength(2);
+  });
+});
+
+describe("PlanStore deep validation on load (#10)", () => {
+  const good = () => ({
+    version: 1,
+    projectName: "P",
+    stage: "features",
+    signOffs: [],
+    items: [
+      {
+        id: "F1", section: "features", title: "t", detail: "d", origin: "user", status: "accepted",
+        priority: "mvp", review: { verdict: "solid", concerns: [], conflictsWith: [] }, createdAt: "x",
+      },
+    ],
+  });
+  const loadWith = async (plan: unknown) => {
+    await fs.writeFile(FILE, JSON.stringify(plan));
+    return new PlanStore(ROOT, fs).load();
+  };
+
+  it("accepts a well-formed plan", async () => {
+    await expect(loadWith(good())).resolves.toMatchObject({ projectName: "P" });
+  });
+
+  const bad: [string, (p: any) => void, RegExp][] = [
+    ["bad stage", (p) => (p.stage = "done"), /stage/],
+    ["signOffs not array", (p) => (p.signOffs = {}), /signOffs/],
+    ["signOff entry malformed", (p) => (p.signOffs = [{ at: 1 }]), /signOffs/],
+    ["item id not string", (p) => (p.items[0].id = 1), /id/],
+    ["bad section", (p) => (p.items[0].section = "misc"), /section/],
+    ["title missing", (p) => delete p.items[0].title, /title/],
+    ["detail not string", (p) => (p.items[0].detail = null), /detail/],
+    ["bad origin", (p) => (p.items[0].origin = "bot"), /origin/],
+    ["bad status", (p) => (p.items[0].status = "done"), /status/],
+    ["bad priority", (p) => (p.items[0].priority = "high"), /priority/],
+    ["bad review verdict", (p) => (p.items[0].review.verdict = "meh"), /review/],
+    ["review concerns not array", (p) => (p.items[0].review.concerns = "x"), /review/],
+    ["duplicate ids", (p) => p.items.push({ ...p.items[0] }), /duplicate/],
+    ["item not an object", (p) => (p.items[0] = "F1"), /item/],
+  ];
+  for (const [name, mutate, reason] of bad) {
+    it(`rejects ${name} via the .bak path with a readable reason`, async () => {
+      const p = good();
+      mutate(p);
+      const err = await loadWith(p).catch((e) => e);
+      expect(err).toBeInstanceOf(PlanLoadError);
+      expect(err.reason).toBe("corrupt");
+      expect(err.message).toMatch(reason);
+      expect(err.message).toContain(".bak-");
+      expect(fs.files.has(FILE)).toBe(false);
+    });
+  }
+});

@@ -42,6 +42,11 @@ describe("plan tools", () => {
     expect(store.get().items[0]).toMatchObject({ status: "captured", quote: "I want X" });
   });
 
+  it("record_user_idea passes an optional priority through", async () => {
+    await h.record_user_idea({ section: "features", title: "F", detail: "d", quote: "q", priority: "mvp" });
+    expect(store.get().items[0]).toMatchObject({ status: "captured", priority: "mvp" });
+  });
+
   it("review_idea on accepted item returns isError and plan unchanged", async () => {
     const it = store.addProposed("features", "x", "d");
     store.userDecide(it.id, "accepted");
@@ -98,13 +103,8 @@ describe("plan tools", () => {
   });
 
   it("createPlanServer works with the real SDK module", async () => {
-    let sdk: any;
-    try {
-      sdk = await import("@anthropic-ai/claude-agent-sdk");
-    } catch (e) {
-      console.warn("SDK import failed in vitest; skipping", e);
-      return;
-    }
+    // A failed import must fail this test, not skip it.
+    const sdk: any = await import("@anthropic-ai/claude-agent-sdk");
     const server = createPlanServer(sdk, store, { askQuestion: ask });
     expect(server).toBeDefined();
     expect(server.type).toBe("sdk");
