@@ -146,6 +146,13 @@ export class PlanStore {
       throw new Error(`${id} is ${item.status}; only captured or proposed items can be decided`);
     }
     const targets = (opts.supersede ?? []).map((t) => this.find(t));
+    if (targets.length) {
+      if (status !== "accepted") throw new Error("supersede is only valid when accepting an item");
+      for (const t of targets) {
+        if (t.id === id) throw new Error(`${id} cannot supersede itself`);
+        if (t.status !== "accepted") throw new Error(`${t.id} is ${t.status}; only accepted items can be superseded`);
+      }
+    }
     item.status = status;
     if (status === "accepted") {
       for (const t of targets) {

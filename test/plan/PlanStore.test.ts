@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { PlanStore, PlanLoadError } from "../../src/plan/PlanStore";
-import { MemFs } from "./memFs";
+import { MemFs, SlowFs } from "./memFs";
 import type { Item } from "../../src/plan/types";
 
 const ROOT = "/proj";
@@ -151,9 +151,51 @@ describe("PlanStore", () => {
     store.addProposed("vision", "y", "d");
     expect(seen).toHaveLength(1);
   });
-  it("writes are serialized in order", async () => {
-    for (let i = 0; i < 5; i++) store.addProposed("vision", `t${i}`, "d");
-    await store.flush();
-    expect(JSON.parse(fs.files.get(FILE)!).items).toHaveLength(5);
+  it("userDecide rejects invalid supersede targets without mutating", () => {
+    const acc = acceptAll(store, "stack", "old");
+    const rej = store.addProposed("stack", "r", "d");
+    store.userDecide(rej.id, "rejected");
+    const cap = store.addCaptured("stack", "c", "d", "q");
+    const nu = store.addProposed("stack", "new", "d");
+    const before = JSON.stringify(store.get());
+    expect(() => store.userDecide(nu.id, "accepted", { supersede: [nu.id] })).toThrow();
+    expect(() => store.userDecide(nu.id, "accepted", { supersede: [rej.id] })).toThrow();
+    expect(() => store.userDecide(nu.id, "accepted", { supersede: [cap.id] })).toThrow();
+    expect(() => store.userDecide(nu.id, "accepted", { supersede: [acc.id, rej.id] })).toThrow();
+    expect(() => store.userDecide(nu.id, "rejected", { supersede: [acc.id] })).toThrow();
+    expect(() => store.userDecide(nu.id, "parked", { supersede: [acc.id] })).toThrow();
+    expect(() => store.userDecide(nu.id, "accepted", { supersede: ["Z9"] })).toThrow();
+    expect(JSON.stringify(store.get())).toBe(before);
+  });
+  it("userDecide cannot supersede an already-superseded item", () => {
+    const old = acceptAll(store, "stack", "old");
+    const a = store.addProposed("stack", "a", "d");
+    store.userDecide(a.id, "accepted", { supersede: [old.id] });
+    const b = store.addProposed("stack", "b", "d");
+    expect(() => store.userDecide(b.id, "accepted", { supersede: [old.id] })).toThrow();
+  });
+  it("writes land in order even when earlier writes are slower", async () => {
+    const slow = new SlowFs();
+    const s = new PlanStore(ROOT, slow);
+    await s.create("P");
+    slow.landed.length = 0;
+    slow.delays = [0, 30, 20, 10, 0]; // index 0 was create; the 4 mutations get 30/20/10/0ms
+    for (let i = 0; i < 4; i++) s.addProposed("vision", `t${i}`, "d");
+    await s.flush();
+    expect(slow.landed).toEqual([1, 2, 3, 4]);
+    expect(JSON.parse(slow.files.get(FILE)!).items).toHaveLength(4);
+    expect(slow.paths()).toEqual([FILE]);
+  });
+  it("flush rejects after a failed write, and later writes still land", async () => {
+    const slow = new SlowFs();
+    const s = new PlanStore(ROOT, slow);
+    await s.create("P"); // write #0
+    slow.failOn.add(1);
+    s.addProposed("vision", "lost?", "d"); // write #1 fails
+    await expect(s.flush()).rejects.toThrow(/injected/);
+    s.addProposed("vision", "kept", "d"); // write #2 succeeds
+    await s.flush();
+    const onDisk = JSON.parse(slow.files.get(FILE)!);
+    expect(onDisk.items.map((i: Item) => i.title)).toEqual(["lost?", "kept"]);
   });
 });
