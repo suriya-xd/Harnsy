@@ -111,13 +111,24 @@ describe("design helpers", () => {
   it("finds #rrggbb hex codes", () => {
     expect(hexCodes("Primary #1A2b3c, accent #ff0000; not #fff or #12345g")).toEqual(["#1A2b3c", "#ff0000"]);
   });
-  it("derives font names from a Typography title", () => {
-    expect(typographyFonts("Typography: Inter / Source Serif 4, \"Fira Code\"")).toEqual([
+  it("takes font names from the title when it names them (detail ignored or empty)", () => {
+    expect(typographyFonts("Typography: Inter / Source Serif 4, \"Fira Code\"", "")).toEqual([
       "Inter",
       "Source Serif 4",
       "Fira Code",
     ]);
-    expect(typographyFonts("Typography")).toEqual([]);
-    expect(typographyFonts("Palette: warm")).toBeUndefined();
+    expect(typographyFonts("Typography: Inter", "Fira Code for code")).toEqual(["Inter"]);
+  });
+  it("falls back to font names in the detail when the title has none", () => {
+    expect(typographyFonts("Typography", "Inter for body, \"Fira Code\" for code")).toEqual(["Inter", "Fira Code"]);
+    expect(typographyFonts("Typography: modern and friendly", "Headings: Playfair Display; body: Inter")).toEqual([
+      "Playfair Display",
+      "Inter",
+    ]);
+  });
+  it("returns [] for a bare Typography item with an empty detail, undefined for other titles", () => {
+    expect(typographyFonts("Typography", "")).toEqual([]);
+    expect(typographyFonts("Typography", "clean, lowercase, airy")).toEqual([]);
+    expect(typographyFonts("Palette: warm", "Inter")).toBeUndefined();
   });
 });

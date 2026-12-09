@@ -105,3 +105,5 @@ input:focus, textarea:focus, button:focus-visible { outline: 1px solid var(--vsc
 .add-form { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
 .plan-footer { margin: 20px 0 8px; }
 details summary { cursor: pointer; margin: 4px 0; }
+.fonts { display: flex; flex-wrap: wrap; gap: 12px; margin: 4px 0; }
+.font-sample { font-size: 1.25em; }

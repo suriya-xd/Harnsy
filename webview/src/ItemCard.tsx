@@ -5,7 +5,7 @@ import { post } from "./vscodeApi";
 
 export function ItemCard({ item, plan, locked }: { item: Item; plan: Plan; locked: boolean }) {
   const open = item.status === "captured" || item.status === "proposed";
-  const fonts = item.section === "design" ? typographyFonts(item.title) : undefined;
+  const fonts = item.section === "design" ? typographyFonts(item.title, item.detail) : undefined;
   const swatches = item.section === "design" ? hexCodes(item.detail) : [];
   const concerns = item.review?.verdict === "concerns" ? item.review.concerns : [];
 
@@ -18,9 +18,16 @@ export function ItemCard({ item, plan, locked }: { item: Item; plan: Plan; locke
         <span className={`badge status`}>{item.status}</span>
       </header>
       {item.detail && (
-        <p className="detail" style={fonts?.length ? { fontFamily: fontStack(fonts) } : undefined}>
-          {item.detail}
-        </p>
+        <p className="detail">{item.detail}</p>
+      )}
+      {fonts && fonts.length > 0 && (
+        <div className="fonts">
+          {fonts.map((f) => (
+            <span key={f} className="font-sample" style={{ fontFamily: fontStack([f]) }} title={`${f} (system font if not installed)`}>
+              {f}
+            </span>
+          ))}
+        </div>
       )}
       {swatches.length > 0 && (
         <div className="swatches">

@@ -42,7 +42,12 @@ export class PlanPanel {
   }
 
   private session: SessionLike | undefined;
-  private starting: Promise<void> | undefined;
+  /** In-flight factory call; shared so concurrent callers never build two sessions. */
+  private pending: Promise<SessionLike | undefined> | undefined;
+  /** True once ready has run its one start attempt. */
+  private readySeen = false;
+  /** True once a turn was opened via start() or send(). */
+  private turnOpened = false;
   private busy = false;
   private disposed = false;
   private readonly disposables: { dispose(): void }[] = [];
@@ -93,8 +98,9 @@ export class PlanPanel {
         case "ready":
           this.post({ type: "plan", plan: this.store.get() });
           this.post({ type: "busy", busy: this.busy });
-          if (!this.starting) this.starting = this.startSession();
-          return this.starting;
+          if (this.readySeen) return;
+          this.readySeen = true;
+          return this.startSession();
         case "send":
           if (typeof m.text !== "string" || !m.text.trim()) return;
           return this.send(m.text);
@@ -120,23 +126,29 @@ export class PlanPanel {
     }
   }
 
-  /** Builds the session (once per panel) and starts the interview. */
+  /** On the first ready only: get the session and open the interview, unless a send already did. */
   private async startSession(): Promise<void> {
-    const session = await this.makeSession();
-    if (!session) return;
+    const session = await this.ensureSession();
+    if (!session || this.turnOpened) return;
+    this.turnOpened = true;
     this.setBusy(true);
     session.start();
   }
 
   private async send(text: string): Promise<void> {
+    // send() opens a turn itself (snapshot + text), so a pending start() must not add another.
+    this.turnOpened = true;
     this.setBusy(true);
-    // A missing session (e.g. key prompt cancelled earlier) is retried on send.
-    if (!this.session) {
-      await this.starting;
-      this.starting = undefined;
-      if (!this.session && !(await this.makeSession())) return;
-    }
-    this.session!.send(text);
+    // A missing session (e.g. key prompt cancelled earlier) is retried here.
+    const session = await this.ensureSession();
+    session?.send(text);
+  }
+
+  /** The panel's one session: reuses the live one or the in-flight factory call. */
+  private ensureSession(): Promise<SessionLike | undefined> {
+    if (this.session) return Promise.resolve(this.session);
+    this.pending ??= this.makeSession().finally(() => (this.pending = undefined));
+    return this.pending;
   }
 
   private async makeSession(): Promise<SessionLike | undefined> {

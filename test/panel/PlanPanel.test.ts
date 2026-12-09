@@ -122,6 +122,43 @@ describe("PlanPanel", () => {
     expect(panel.posted.at(-1)).toEqual({ type: "busy", busy: false });
   });
 
+  it("a retry via send followed by another ready never builds a second session", async () => {
+    const sessions: ReturnType<typeof fakeSession>[] = [];
+    let calls = 0;
+    factory = vi.fn(async () => {
+      if (calls++ === 0) return undefined; // key prompt cancelled on the first ready
+      const s = fakeSession();
+      sessions.push(s);
+      return s;
+    });
+    PlanPanel.show(fakeContext(), store, factory as any);
+    const panel = __test.panels[0];
+    await panel.receive({ type: "ready" });
+    await panel.receive({ type: "send", text: "hello" });
+    await panel.receive({ type: "ready" }); // webview reload
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0].send).toHaveBeenCalledWith("hello");
+    expect(sessions[0].start).not.toHaveBeenCalled();
+    panel.dispose();
+    expect(sessions[0].dispose).toHaveBeenCalled();
+  });
+
+  it("concurrent ready and send share one factory call", async () => {
+    let resolve!: (s: SessionLike) => void;
+    factory = vi.fn(() => new Promise<SessionLike>((r) => (resolve = r)));
+    PlanPanel.show(fakeContext(), store, factory as any);
+    const panel = __test.panels[0];
+    const ready = panel.receive({ type: "ready" });
+    const send = panel.receive({ type: "send", text: "early" });
+    resolve(session);
+    await Promise.all([ready, send]);
+    expect(factory).toHaveBeenCalledTimes(1);
+    expect(session.send).toHaveBeenCalledWith("early");
+    // send already opens the first turn (snapshot + text), so start() must not add a second one
+    expect(session.start).not.toHaveBeenCalled();
+  });
+
   it("reopen calls store.reopen; signOff only shows an info message", async () => {
     const info = vi.spyOn(window, "showInformationMessage");
     const reopen = vi.spyOn(store, "reopen").mockImplementation(() => {});
