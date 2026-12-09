@@ -1,0 +1,51 @@
+{
+  "name": "ideation-harness",
+  "displayName": "Ideation Harness",
+  "description": "Claude interviews you to build a project plan.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/ideation-harness.git"
+  },
+  "private": true,
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "ideation.sdkCheck",
+        "title": "Ideation: SDK Check"
+      },
+      {
+        "command": "ideation.newProject",
+        "title": "Ideation: New Project"
+      },
+      {
+        "command": "ideation.openPlan",
+        "title": "Ideation: Open Plan"
+      }
+    ]
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "test": "vitest run",
+    "package": "vsce package --allow-missing-repository --skip-license"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "^3.9.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
+  }
+}
